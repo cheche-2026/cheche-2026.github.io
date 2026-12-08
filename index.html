@@ -3,115 +3,201 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="Cheche 的個人網站">
-<title>Cheche | 個人網站</title>
+<meta name="theme-color" content="#f4f8ff">
+<meta name="description" content="Cheche 的個人網站，分享科技、歷史、音樂與個人作品。">
+<title>Cheche | Personal Website</title>
+
 <style>
-* { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --blue: #2865b5;
+  --dark: #18375f;
+  --light: #eef5ff;
+  --text: #34445c;
+  --muted: #78869b;
+  --white: #ffffff;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
 
 html { scroll-behavior: smooth; }
 
 body {
-  font-family: Arial, sans-serif;
-  background: #f4f8ff;
-  color: #263750;
+  font-family: Arial, "Noto Sans TC", sans-serif;
+  background: #f7faff;
+  color: var(--text);
   line-height: 1.8;
 }
 
 header {
-  background: white;
-  padding: 16px 7%;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
   position: sticky;
   top: 0;
   z-index: 10;
-  box-shadow: 0 2px 12px #183c6610;
+  background: rgba(255,255,255,.95);
+  backdrop-filter: blur(12px);
+  padding: 15px 7%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  box-shadow: 0 2px 15px #173c660c;
 }
 
 .logo {
-  color: #2258a5;
-  font-size: 20px;
-  font-weight: bold;
+  font-size: 21px;
+  font-weight: 800;
+  color: var(--blue);
+  letter-spacing: 1px;
 }
 
 nav a {
-  color: #526681;
   text-decoration: none;
-  margin-left: 13px;
+  color: var(--text);
   font-size: 14px;
+  margin-left: 18px;
 }
 
+nav a:hover { color: var(--blue); }
+
 .hero {
+  padding: 105px 20px 100px;
   text-align: center;
-  padding: 90px 20px;
-  background: linear-gradient(135deg, #e5efff, #fff);
+  background:
+    radial-gradient(circle at 15% 20%, #d9e9ff 0, transparent 30%),
+    linear-gradient(135deg, #edf4ff, #ffffff);
+}
+
+.eyebrow {
+  color: var(--blue);
+  font-size: 12px;
+  letter-spacing: 3px;
+  font-weight: bold;
 }
 
 .hero h1 {
-  font-size: 36px;
-  color: #173d70;
-  margin: 15px 0;
+  color: var(--dark);
+  font-size: 43px;
+  line-height: 1.35;
+  margin: 20px 0;
 }
 
 .hero p {
-  color: #6d7e95;
-  max-width: 520px;
+  max-width: 570px;
   margin: auto;
+  color: var(--muted);
 }
 
 .btn {
   display: inline-block;
-  margin-top: 25px;
-  background: #3475cc;
+  margin-top: 27px;
+  padding: 11px 28px;
+  border-radius: 30px;
+  background: var(--blue);
   color: white;
   text-decoration: none;
-  padding: 11px 27px;
-  border-radius: 30px;
+  font-size: 14px;
+  transition: .2s;
 }
+
+.btn:hover { background: var(--dark); }
 
 section {
-  padding: 55px 8%;
   max-width: 1050px;
   margin: auto;
+  padding: 75px 7%;
+  scroll-margin-top: 70px;
 }
 
-h2 {
-  color: #2258a5;
-  font-size: 26px;
-  margin-bottom: 22px;
+.section-label {
+  color: var(--blue);
+  font-size: 12px;
+  letter-spacing: 2px;
+  font-weight: bold;
+}
+
+.section-title {
+  color: var(--dark);
+  font-size: 29px;
+  margin: 5px 0 25px;
 }
 
 .card {
   background: white;
-  padding: 24px;
-  border-radius: 16px;
-  box-shadow: 0 5px 20px #234b7610;
-  margin-bottom: 18px;
+  border: 1px solid #e8eef7;
+  border-radius: 17px;
+  padding: 26px;
+  box-shadow: 0 7px 25px #18375f08;
 }
 
-.card h3 { color: #285c9e; margin-bottom: 8px; }
-.card p { color: #687b93; }
+.card h3 {
+  color: var(--dark);
+  margin-bottom: 8px;
+}
 
-.projects {
+.card p { color: var(--muted); }
+
+.interests, .projects {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 18px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 17px;
+}
+
+.interest {
+  background: white;
+  padding: 23px;
+  border-radius: 16px;
+  border: 1px solid #e8eef7;
+}
+
+.interest h3 {
+  color: var(--blue);
+  font-size: 17px;
+  margin-bottom: 7px;
+}
+
+.project {
+  background: white;
+  border: 1px solid #e8eef7;
+  border-radius: 16px;
+  padding: 22px;
+  transition: .2s;
+}
+
+.project:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 8px 25px #18375f12;
+}
+
+.project small {
+  color: var(--blue);
+  font-weight: bold;
+}
+
+.project h3 {
+  color: var(--dark);
+  margin: 8px 0;
 }
 
 footer {
-  background: #e5efff;
+  background: #eaf2ff;
   text-align: center;
-  padding: 28px 15px;
-  color: #71849e;
+  padding: 35px 15px;
+  color: var(--muted);
+  font-size: 13px;
 }
 
-@media(max-width:600px) {
-  .hero h1 { font-size: 29px; }
+footer strong { color: var(--blue); }
+
+@media(max-width:650px) {
   header { padding: 13px 4%; }
-  nav a { margin-left: 7px; font-size: 12px; }
-  section { padding: 40px 6%; }
-  .projects { grid-template-columns: 1fr; }
+  .logo { font-size: 18px; }
+  nav a { font-size: 12px; margin-left: 9px; }
+  .hero { padding: 75px 18px; }
+  .hero h1 { font-size: 31px; }
+  section { padding: 52px 6%; }
+  .interests, .projects { grid-template-columns: 1fr; }
 }
 </style>
 </head>
@@ -119,64 +205,81 @@ footer {
 <body>
 
 <header>
-  <div class="logo">CHECHE</div>
+  <div class="logo">CHECHE.</div>
   <nav>
-    <a href="#about">關於我</a>
+    <a href="#about">關於</a>
+    <a href="#interests">興趣</a>
     <a href="#works">作品</a>
-    <a href="#contact">聯絡</a>
   </nav>
 </header>
 
+<main>
+
 <div class="hero">
-  <p>WELCOME TO MY WEBSITE</p>
-  <h1>你好，歡迎來到我的世界。</h1>
-  <p>這是一個屬於我的個人空間，用來記錄想法、分享作品，以及探索感興趣的事物。</p>
+  <div class="eyebrow">WELCOME TO MY PERSONAL WEBSITE</div>
+  <h1>探索世界，<br>記錄自己的每一步。</h1>
+  <p>
+    你好，歡迎來到我的個人網站。
+    這裡記錄我的興趣、想法、學習歷程與個人作品。
+  </p>
   <a class="btn" href="#about">了解更多</a>
 </div>
 
 <section id="about">
-  <h2>關於我</h2>
+  <div class="section-label">ABOUT ME</div>
+  <h2 class="section-title">關於我</h2>
   <div class="card">
-    <h3>About Me</h3>
-    <p>你好，我是這個網站的創建者。</p>
-    <p>我正在學習網站製作，也希望透過這個網站記錄自己的成長。</p>
-    <p>未來會在這裡分享個人作品、文章和感興趣的內容。</p>
+    <h3>你好，我是 Cheche。</h3>
+    <p>
+      我是一個對新事物充滿好奇的人，
+      喜歡探索科技、網際網路、歷史與音樂。
+    </p>
+    <p>
+      建立這個網站，是為了記錄自己的想法、
+      分享感興趣的內容，以及展示自己的作品。
+    </p>
+  </div>
+</section>
+
+<section id="interests">
+  <div class="section-label">MY INTERESTS</div>
+  <h2 class="section-title">我的興趣</h2>
+
+  <div class="interests">
+    <div class="interest">
+      <h3>科技與網際網路</h3>
+      <p>探索數位世界、網路技術與新科技。</p>
+    </div>
+
+    <div class="interest">
+      <h3>歷史與文化</h3>
+      <p>了解歷史事件、人物與不同時代的故事。</p>
+    </div>
+
+    <div class="interest">
+      <h3>音樂與藝術</h3>
+      <p>欣賞音樂，探索不同形式的藝術創作。</p>
+    </div>
   </div>
 </section>
 
 <section id="works">
-  <h2>我的作品</h2>
+  <div class="section-label">MY PROJECTS</div>
+  <h2 class="section-title">作品展示</h2>
+
   <div class="projects">
-    <div class="card">
-      <h3>作品展示 01</h3>
-      <p>這裡可以放置你的文章、圖片或創作。</p>
+    <div class="project">
+      <small>PROJECT 01</small>
+      <h3>個人網站</h3>
+      <p>從零開始建立自己的個人網站。</p>
     </div>
-    <div class="card">
-      <h3>作品展示 02</h3>
-      <p>展示你的學習成果與個人項目。</p>
-    </div>
-    <div class="card">
-      <h3>個人筆記</h3>
-      <p>記錄生活中的想法與有趣的知識。</p>
-    </div>
-    <div class="card">
-      <h3>未來計畫</h3>
-      <p>持續更新，讓網站變得更加完善。</p>
-    </div>
-  </div>
-</section>
 
-<section id="contact">
-  <h2>聯絡方式</h2>
-  <div class="card">
-    <h3>Let's Connect</h3>
-    <p>歡迎透過我日後公開的社交平台與我交流。</p>
-  </div>
-</section>
+    <div class="project">
+      <small>PROJECT 02</small>
+      <h3>個人文章</h3>
+      <p>分享自己的想法與感興趣的知識。</p>
+    </div>
 
-<footer>
-  © 2026 CHECHE | Personal Website
-</footer>
-
-</body>
-</html>
+    <div class="project">
+      <small>PROJECT 03</small>
+      <h3>未來計畫</h3
