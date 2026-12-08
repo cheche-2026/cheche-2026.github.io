@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Cheche 的個人網站">
+<title>Cheche | 個人網站</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  font-family: Arial, sans-serif;
+  background: #f4f8ff;
+  color: #263750;
+  line-height: 1.8;
+}
+
+header {
+  background: white;
+  padding: 16px 7%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  box-shadow: 0 2px 12px #183c6610;
+}
+
+.logo {
+  color: #2258a5;
+  font-size: 20px;
+  font-weight: bold;
+}
+
+nav a {
+  color: #526681;
+  text-decoration: none;
+  margin-left: 13px;
+  font-size: 14px;
+}
+
+.hero {
+  text-align: center;
+  padding: 90px 20px;
+  background: linear-gradient(135deg, #e5efff, #fff);
+}
+
+.hero h1 {
+  font-size: 36px;
+  color: #173d70;
+  margin: 15px 0;
+}
+
+.hero p {
+  color: #6d7e95;
+  max-width: 520px;
+  margin: auto;
+}
+
+.btn {
+  display: inline-block;
+  margin-top: 25px;
+  background: #3475cc;
+  color: white;
+  text-decoration: none;
+  padding: 11px 27px;
+  border-radius: 30px;
+}
+
+section {
+  padding: 55px 8%;
+  max-width: 1050px;
+  margin: auto;
+}
+
+h2 {
+  color: #2258a5;
+  font-size: 26px;
+  margin-bottom: 22px;
+}
+
+.card {
+  background: white;
+  padding: 24px;
+  border-radius: 16px;
+  box-shadow: 0 5px 20px #234b7610;
+  margin-bottom: 18px;
+}
+
+.card h3 { color: #285c9e; margin-bottom: 8px; }
+.card p { color: #687b93; }
+
+.projects {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 18px;
+}
+
+footer {
+  background: #e5efff;
+  text-align: center;
+  padding: 28px 15px;
+  color: #71849e;
+}
+
+@media(max-width:600px) {
+  .hero h1 { font-size: 29px; }
+  header { padding: 13px 4%; }
+  nav a { margin-left: 7px; font-size: 12px; }
+  section { padding: 40px 6%; }
+  .projects { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+
+<body>
+
+<header>
+  <div class="logo">CHECHE</div>
+  <nav>
+    <a href="#about">關於我</a>
+    <a href="#works">作品</a>
+    <a href="#contact">聯絡</a>
+  </nav>
+</header>
+
+<div class="hero">
+  <p>WELCOME TO MY WEBSITE</p>
+  <h1>你好，歡迎來到我的世界。</h1>
+  <p>這是一個屬於我的個人空間，用來記錄想法、分享作品，以及探索感興趣的事物。</p>
+  <a class="btn" href="#about">了解更多</a>
+</div>
+
+<section id="about">
+  <h2>關於我</h2>
+  <div class="card">
+    <h3>About Me</h3>
+    <p>你好，我是這個網站的創建者。</p>
+    <p>我正在學習網站製作，也希望透過這個網站記錄自己的成長。</p>
+    <p>未來會在這裡分享個人作品、文章和感興趣的內容。</p>
+  </div>
+</section>
+
+<section id="works">
+  <h2>我的作品</h2>
+  <div class="projects">
+    <div class="card">
+      <h3>作品展示 01</h3>
+      <p>這裡可以放置你的文章、圖片或創作。</p>
+    </div>
+    <div class="card">
+      <h3>作品展示 02</h3>
+      <p>展示你的學習成果與個人項目。</p>
+    </div>
+    <div class="card">
+      <h3>個人筆記</h3>
+      <p>記錄生活中的想法與有趣的知識。</p>
+    </div>
+    <div class="card">
+      <h3>未來計畫</h3>
+      <p>持續更新，讓網站變得更加完善。</p>
+    </div>
+  </div>
+</section>
+
+<section id="contact">
+  <h2>聯絡方式</h2>
+  <div class="card">
+    <h3>Let's Connect</h3>
+    <p>歡迎透過我日後公開的社交平台與我交流。</p>
+  </div>
+</section>
+
+<footer>
+  © 2026 CHECHE | Personal Website
+</footer>
+
+</body>
+</html>
