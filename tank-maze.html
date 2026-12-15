@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#07172b">
+<title>微型坦克：迷宮競速</title>
+<style>
+  :root{color-scheme:dark;--ink:#e8f5ff;--muted:#8fa9c3;--line:#29445f;--panel:#0d223b;--cyan:#4bd8df;--orange:#ffb45c}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;padding:18px 12px 28px;background:radial-gradient(ellipse at 50% -10%,#1b4262 0,#0a1b31 48%,#050e1c 100%);color:var(--ink);font-family:system-ui,-apple-system,"Noto Sans TC","Microsoft JhengHei",sans-serif}
+  .wrap{width:min(100%,790px);margin:0 auto}
+  header{text-align:center;margin:4px 0 14px}
+  .eyebrow{font-size:11px;letter-spacing:.24em;color:#69cbd5;font-weight:800}
+  h1{font-size:clamp(24px,5vw,36px);margin:6px 0 3px;letter-spacing:.04em;text-shadow:0 3px 0 #07101c}
+  .sub{font-size:13px;color:var(--muted)}
+  .panel{border:1px solid #31516d;background:linear-gradient(180deg,rgba(16,42,68,.97),rgba(8,25,44,.97));border-radius:18px;padding:12px;box-shadow:0 18px 45px #0006}
+  .toolbar{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:0 0 10px}
+  .scoreboard{display:flex;gap:8px;flex:1;min-width:220px}
+  .score{flex:1;display:flex;align-items:center;justify-content:space-between;padding:8px 11px;border-radius:11px;background:#08182a;border:1px solid #27435e;font-size:13px}
+  .score strong{font-size:23px;line-height:1;font-variant-numeric:tabular-nums}
+  .score.you{border-color:#bb8549}.score.cpu{border-color:#4a78a6}
+  .score.you strong{color:#ffc477}.score.cpu strong{color:#79dbe4}
+  .tools{display:flex;gap:7px;align-items:center}
+  select,button{font:inherit;color:var(--ink);background:#173653;border:1px solid #416482;border-radius:10px;padding:9px 11px}
+  select{font-size:12px}
+  button{cursor:pointer;font-weight:700;touch-action:manipulation}
+  button:active{transform:translateY(1px);filter:brightness(1.15)}
+  .restart{background:#1b6575;border-color:#53c8cb}
+  .arena{position:relative;overflow:hidden;border-radius:13px;border:2px solid #466985;background:#061526;line-height:0}
+  canvas{display:block;width:100%;height:auto;aspect-ratio:15/11;touch-action:none}
+  .overlay{position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;padding:20px;background:#061526d9;backdrop-filter:blur(4px);line-height:1.45}
+  .overlay.show{display:flex}
+  .overlay-card{max-width:340px;padding:22px;border:1px solid #4d8297;border-radius:16px;background:#102b45;box-shadow:0 12px 35px #0008}
+  .overlay h2{margin:0 0 7px;font-size:27px}.overlay p{margin:0 0 15px;color:#bed4e7;font-size:14px}
+  .help{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 3px 0;color:#a9bfd3;font-size:12px;line-height:1.55}
+  .help b{color:#e8f5ff}
+  .mobile-controls{display:none;justify-content:space-between;align-items:center;gap:16px;padding:14px 5px 2px;user-select:none}
+  .pad{display:grid;grid-template-columns:48px 48px 48px;grid-template-rows:44px 44px 44px;gap:5px}
+  .pad button{padding:0;border-radius:12px;font-size:19px;background:linear-gradient(#244b6b,#15334e);border-color:#527793;box-shadow:inset 0 1px #ffffff18;touch-action:none;user-select:none;-webkit-user-select:none}
+  .pad .up{grid-column:2;grid-row:1}.pad .left{grid-column:1;grid-row:2}.pad .down{grid-column:2;grid-row:2}.pad .right{grid-column:3;grid-row:2}
+  .mobile-note{font-size:11px;color:#8fa9c3;max-width:145px;text-align:right;line-height:1.5}
+  footer{text-align:center;color:#6e8aa5;font-size:11px;margin-top:12px}
+  @media (pointer:coarse),(max-width:640px){body{padding:12px 8px 22px}.panel{padding:9px}.mobile-controls{display:flex}.help{font-size:11px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="eyebrow">ARCADE · MINI ARENA</div>
+    <h1>微型坦克：迷宮競速</h1>
+    <div class="sub">穿越迷宮，收集能量晶片，看看誰先集滿 5 枚。</div>
+  </header>
+  <main class="panel">
+    <div class="toolbar">
+      <div class="scoreboard">
+        <div class="score you"><span>你 · 橙色</span><strong id="youScore">0</strong></div>
+        <div class="score cpu"><span>AI · 藍色</span><strong id="aiScore">0</strong></div>
+      </div>
+      <div class="tools">
+        <select id="difficulty" aria-label="AI 難度"><option value="0">AI：簡單</option><option value="1" selected>AI：普通</option><option value="2">AI：困難</option></select>
+        <button class="restart" id="restart">重新開始</button>
+      </div>
+    </div>
+    <div class="arena">
+      <canvas id="game" width="720" height="528" aria-label="迷宮競速遊戲畫面"></canvas>
+      <div class="overlay show" id="overlay">
+        <div class="overlay-card">
+          <h2 id="overlayTitle">準備出發！</h2>
+          <p id="overlayText">你駕駛橙色迷你履帶車，AI 駕駛藍色履帶車。收集場上的能量晶片，先拿到 5 枚就獲勝。</p>
+          <button class="restart" id="start">開始遊戲</button>
+        </div>
+      </div>
+    </div>
+    <div class="mobile-controls">
+      <div class="pad" aria-label="移動控制">
+        <button class="up" data-dir="up" aria-label="向上">▲</button>
+        <button class="left" data-dir="left" aria-label="向左">◀</button>
+        <button class="down" data-dir="down" aria-label="向下">▼</button>
+        <button class="right" data-dir="right" aria-label="向右">▶</button>
+      </div>
+      <div class="mobile-note">按住方向鍵移動<br>避開牆壁，搶先收集晶片</div>
+    </div>
+    <div class="help">
+      <span><b>手機：</b>按住畫面下方方向鍵</span>
+      <span><b>電腦：</b>WASD 或方向鍵移動</span>
+      <span><b>目標：</b>先收集 5 枚晶片</span>
+    </div>
+  </main>
+  <footer>原創迷宮競速小遊戲 · 單檔 HTML · 可直接放到 GitHub Pages</footer>
+</div>
+<script>
+(() => {
+  'use strict';
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const TILE = 48, COLS = 15, ROWS = 11, WIN_SCORE = 5;
+  const maze = [
+    '###############',
+    '#.............#',
+    '#.###.###.###.#',
+    '#...#.....#...#',
+    '###.#.###.#.###',
+    '#...#.#.#.#...#',
+    '#.###.#.#.###.#',
+    '#.....#.#.....#',
+    '#.#####.#####.#',
+    '#.............#',
+    '###############'
+  ];
+  const dirs = {
+    up:{x:0,y:-1,angle:-Math.PI/2}, right:{x:1,y:0,angle:0},
+    down:{x:0,y:1,angle:Math.PI/2}, left:{x:-1,y:0,angle:Math.PI}
+  };
+  const difficultySettings = [
+    {speed:94,think:0.37,label:'簡單'},
+    {speed:119,think:0.24,label:'普通'},
+    {speed:145,think:0.15,label:'困難'}
+  ];
+  const pickupSpots = [[13,1],[7,1],[1,5],[7,5],[13,5],[1,9],[7,9],[13,9]];
+  let player, rival, pickups, running=false, ended=false, lastTime=0, aiThink=0, aiDir='left';
+  let playerDir=null, scorePlayer=0, scoreAI=0, particles=[];
+  let difficulty=1;
+  const youScoreEl=document.getElementById('youScore');
+  const aiScoreEl=document.getElementById('aiScore');
+  const overlay=document.getElementById('overlay');
+  const overlayTitle=document.getElementById('overlayTitle');
+  const overlayText=document.getElementById('overlayText');
+  const center=(c,r)=>({x:c*TILE+TILE/2,y:r*TILE+TILE/2});
+  const isOpen=(c,r)=>r>=0&&r<ROWS&&c>=0&&c<COLS&&maze[r][c]==='.';
+  function resetGame(){
+    const p=center(1,1), a=center(13,9);
+    player={x:p.x,y:p.y,dir:'right',color:'#ffad55',trim:'#ffe0a7'};
+    rival={x:a.x,y:a.y,dir:'left',color:'#51cbd8',trim:'#c4f7f5'};
+    pickups=pickupSpots.map(([c,r])=>{const q=center(c,r);return{x:q.x,y:q.y,alive:true,phase:Math.random()*6.28};});
+    scorePlayer=0;scoreAI=0;particles=[];playerDir=null;aiDir='left';aiThink=0;
+    youScoreEl.textContent='0';aiScoreEl.textContent='0';running=false;ended=false;
+    overlayTitle.textContent='準備出發！';
+    overlayText.textContent='你駕駛橙色迷你履帶車，AI 駕駛藍色履帶車。收集場上的能量晶片，先拿到 5 枚就獲勝。';
+    document.getElementById('start').textContent='開始遊戲';
+    overlay.classList.add('show'); draw();
+  }
+  function begin(){if(ended)resetGame();running=true;ended=false;overlay.classList.remove('show');lastTime=performance.now();requestAnimationFrame(loop);}
+  function canMove(x,y){
+    const r=12;
+    const samples=[[x-r,y-r],[x+r,y-r],[x-r,y+r],[x+r,y+r]];
+    return samples.every(([sx,sy])=>isOpen(Math.floor(sx/TILE),Math.floor(sy/TILE)));
+  }
+  function moveVehicle(v,dir,speed,dt){
+    if(!dir)return;
+    v.dir=dir;
+    const d=dirs[dir], nx=v.x+d.x*speed*dt, ny=v.y+d.y*speed*dt;
+    if(canMove(nx,ny)){v.x=nx;v.y=ny;}
+  }
+  function aiDirection(){
+    const sc=Math.max(0,Math.min(COLS-1,Math.round((rival.x-TILE/2)/TILE)));
+    const sr=Math.max(0,Math.min(ROWS-1,Math.round((rival.y-TILE/2)/TILE)));
+    const queue=[[sc,sr]], prev=new Map(), startKey=sr*COLS+sc;
+    prev.set(startKey,null);
+    for(let qi=0;qi<queue.length;qi++){
+      const [c,r]=queue[qi];
+      for(const name of ['up','right','down','left']){
+        const d=dirs[name], nc=c+d.x,nr=r+d.y,key=nr*COLS+nc;
+        if(isOpen(nc,nr)&&!prev.has(key)){prev.set(key,{from:r*COLS+c,dir:name});queue.push([nc,nr]);}
+      }
+    }
+    let target=null,best=Infinity;
+    for(const item of pickups){if(!item.alive)continue;const c=Math.floor(item.x/TILE),r=Math.floor(item.y/TILE),key=r*COLS+c;if(prev.has(key)){let steps=0,k=key;while(k!==startKey&&prev.get(k)){steps++;k=prev.get(k).from;}if(steps<best){best=steps;target=key;}}}
+    if(target===null||target===startKey)return aiDir;
+    let k=target,step;
+    while(k!==startKey){step=prev.get(k);if(!step)return aiDir;k=step.from;}
+    return step.dir;
+  }
+  function addBurst(x,y,color){for(let i=0;i<9;i++){const a=Math.random()*Math.PI*2,s=25+Math.random()*65;particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:.42,max:.42,color});}}
+  function collect(){
+    for(const item of pickups){if(!item.alive)continue;
+      if(Math.hypot(player.x-item.x,player.y-item.y)<22){item.alive=false;scorePlayer++;youScoreEl.textContent=String(scorePlayer);addBurst(item.x,item.y,'#ffc96b');}
+      else if(Math.hypot(rival.x-item.x,rival.y-item.y)<22){item.alive=false;scoreAI++;aiScoreEl.textContent=String(scoreAI);addBurst(item.x,item.y,'#65e7ec');}
+    }
+    if(scorePlayer>=WIN_SCORE||scoreAI>=WIN_SCORE){
+      running=false;ended=true;
+      const won=scorePlayer>scoreAI;
+      overlayTitle.textContent=won?'你贏了！':'AI 暫時領先';
+      overlayText.textContent=won?'你成功收集到 5 枚能量晶片，完成迷宮競速。':'這局由 AI 先集滿晶片。調整難度，再試一次吧。';
+      document.getElementById('start').textContent='再玩一局';overlay.classList.add('show');
+    }
+  }
+  function update(dt){
+    if(playerDir)moveVehicle(player,playerDir,154,dt);
+    aiThink-=dt;
+    if(aiThink<=0){aiDir=aiDirection();aiThink=difficultySettings[difficulty].think;}
+    moveVehicle(rival,aiDir,difficultySettings[difficulty].speed,dt);
+    collect();
+    for(const p of particles){p.x+=p.vx*dt;p.y+=p.vy*dt;p.life-=dt;p.vx*=.96;p.vy*=.96;}
+    particles=particles.filter(p=>p.life>0);
+  }
+  function drawFloor(){
+    ctx.fillStyle='#0a2033';ctx.fillRect(0,0,canvas.width,canvas.height);
+    for(let r=0;r<ROWS;r++)for(let c=0;c<COLS;c++){
+      const x=c*TILE,y=r*TILE;
+      if(maze[r][c]==='#'){
+        const g=ctx.createLinearGradient(x,y,x+TILE,y+TILE);g.addColorStop(0,'#244761');g.addColorStop(1,'#122d48');ctx.fillStyle=g;ctx.fillRect(x,y,TILE,TILE);
+        ctx.fillStyle='#3a6680';ctx.fillRect(x+3,y+3,TILE-6,4);ctx.fillStyle='#0a1b2d';ctx.fillRect(x+3,y+TILE-5,TILE-6,3);
+        ctx.fillStyle='#6c8fa1';ctx.fillRect(x+7,y+9,3,3);ctx.fillRect(x+TILE-10,y+9,3,3);
+      }else{
+        ctx.fillStyle=(r+c)%2?'#102b40':'#112f46';ctx.fillRect(x,y,TILE,TILE);
+        ctx.strokeStyle='#1a3a50';ctx.lineWidth=1;ctx.strokeRect(x+.5,y+.5,TILE-1,TILE-1);
+        ctx.fillStyle='#24465b';ctx.fillRect(x+TILE/2-1,y+TILE/2-1,2,2);
+      }
+    }
+    ctx.strokeStyle='#77a9b9';ctx.lineWidth=3;ctx.strokeRect(1.5,1.5,canvas.width-3,canvas.height-3);
+  }
+  function drawPickup(item,t){
+    if(!item.alive)return;
+    const pulse=1+Math.sin(t*3+item.phase)*.12;
+    ctx.save();ctx.translate(item.x,item.y);ctx.scale(pulse,pulse);
+    ctx.shadowColor='#55e7e5';ctx.shadowBlur=17;ctx.fillStyle='#48dfe0';ctx.beginPath();ctx.moveTo(0,-10);ctx.lineTo(9,0);ctx.lineTo(0,10);ctx.lineTo(-9,0);ctx.closePath();ctx.fill();
+    ctx.shadowBlur=0;ctx.fillStyle='#d5ffff';ctx.beginPath();ctx.arc(0,0,3,0,Math.PI*2);ctx.fill();ctx.restore();
+  }
+  function drawVehicle(v){
+    ctx.save();ctx.translate(v.x,v.y);ctx.rotate(dirs[v.dir].angle);
+    ctx.shadowColor='#0009';ctx.shadowBlur=7;ctx.shadowOffsetY=4;
+    ctx.fillStyle='#091827';roundRect(-17,-15,34,9,4);roundRect(-17,6,34,9,4);
+    ctx.shadowBlur=0;ctx.shadowOffsetY=0;
+    for(let x=-12;x<=12;x+=8){ctx.fillStyle='#688294';ctx.fillRect(x,-13,3,5);ctx.fillRect(x,8,3,5);}
+    const body=ctx.createLinearGradient(0,-10,0,10);body.addColorStop(0,v.trim);body.addColorStop(.28,v.color);body.addColorStop(1,shade(v.color));
+    ctx.fillStyle=body;roundRect(-13,-10,26,20,7);
+    ctx.fillStyle='#ffffff30';roundRect(-9,-8,15,3,2);
+    ctx.fillStyle='#0b2333';ctx.beginPath();ctx.arc(1,0,6,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle=v.trim;ctx.beginPath();ctx.arc(1,0,4,0,Math.PI*2);ctx.fill();
+    ctx.strokeStyle='#f4ffff';ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(7,-1);ctx.lineTo(12,-1);ctx.stroke();
+    ctx.fillStyle='#fff4b4';ctx.beginPath();ctx.arc(12,0,2,0,Math.PI*2);ctx.fill();
+    ctx.restore();
+  }
+  function roundRect(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();ctx.fill();}
+  function shade(hex){const n=parseInt(hex.slice(1),16);const r=Math.max(0,((n>>16)&255)-35),g=Math.max(0,((n>>8)&255)-35),b=Math.max(0,(n&255)-35);return `rgb(${r},${g},${b})`;}
+  function draw(){
+    drawFloor();const t=performance.now()/1000;
+    pickups.forEach(p=>drawPickup(p,t));
+    for(const p of particles){ctx.globalAlpha=Math.max(0,p.life/p.max);ctx.fillStyle=p.color;ctx.beginPath();ctx.arc(p.x,p.y,2.5,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1;}
+    drawVehicle(player);drawVehicle(rival);
+  }
+  function loop(now){if(!running)return;const dt=Math.min((now-lastTime)/1000,.035);lastTime=now;update(dt);draw();if(running)requestAnimationFrame(loop);}
+  const keyMap={w:'up',arrowup:'up',d:'right',arrowright:'right',s:'down',arrowdown:'down',a:'left',arrowleft:'left'};
+  document.addEventListener('keydown',e=>{const dir=keyMap[e.key.toLowerCase()];if(dir){e.preventDefault();playerDir=dir;if(!running&&!ended)begin();}});
+  document.addEventListener('keyup',e=>{const dir=keyMap[e.key.toLowerCase()];if(dir&&playerDir===dir)playerDir=null;});
+  document.querySelectorAll('[data-dir]').forEach(btn=>{
+    const dir=btn.dataset.dir;
+    btn.addEventListener('pointerdown',e=>{e.preventDefault();playerDir=dir;btn.setPointerCapture(e.pointerId);if(!running&&!ended)begin();});
+    const release=e=>{e.preventDefault();if(playerDir===dir)playerDir=null;};
+    btn.addEventListener('pointerup',release);btn.addEventListener('pointercancel',release);btn.addEventListener('lostpointercapture',release);
+  });
+  document.getElementById('start').addEventListener('click',begin);
+  document.getElementById('restart').addEventListener('click',resetGame);
+  document.getElementById('difficulty').addEventListener('change',e=>{difficulty=Number(e.target.value)||0;});
+  resetGame();
+})();
+</script>
+</body>
+</html>
