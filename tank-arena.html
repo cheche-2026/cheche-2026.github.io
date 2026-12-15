@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101827">
+<title>迷宮坦克：反彈競技場</title>
+<style>
+  :root{--bg:#0b1220;--panel:#151f31;--panel2:#1d2a40;--line:#31425d;--ink:#edf4ff;--muted:#9eafc9;--yellow:#ffd34e;--blue:#54b9ff;--green:#69e39a;--accent:#7bd5ff}
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(ellipse at 50% -10%,#203451 0%,#0b1220 58%);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh;padding:16px}
+  .wrap{width:min(1100px,100%);margin:0 auto}
+  header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px;flex-wrap:wrap}
+  .brand{display:flex;align-items:center;gap:10px}
+  .logo{width:42px;height:42px;border-radius:12px;background:linear-gradient(145deg,#263d5e,#15243a);border:1px solid #48617f;display:grid;place-items:center;font-size:23px;box-shadow:0 7px 24px #0005}
+  h1{font-size:clamp(19px,3vw,27px);margin:0;letter-spacing:.04em}
+  .sub{font-size:12px;color:var(--muted);margin-top:2px}
+  .top-actions{display:flex;gap:8px;align-items:center}
+  button{font:inherit;cursor:pointer}
+  .small-btn{border:1px solid var(--line);background:#17253a;color:var(--ink);padding:8px 12px;border-radius:10px;font-size:13px}
+  .small-btn:hover,.choice:hover{border-color:#79bde8;filter:brightness(1.12)}
+  .scorebar{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 9px;min-height:38px}
+  .player-chip{display:flex;align-items:center;gap:8px;background:#131e2e;border:1px solid var(--line);padding:7px 11px;border-radius:10px;font-size:13px;color:var(--muted)}
+  .dot{width:10px;height:10px;border-radius:3px;display:inline-block;box-shadow:0 0 12px currentColor}
+  .player-chip strong{color:var(--ink);font-weight:700}
+  .arena{position:relative;border:1px solid #405676;border-radius:15px;overflow:hidden;background:#0d1727;box-shadow:0 18px 55px #0008}
+  canvas{display:block;width:100%;height:auto;aspect-ratio:3/2;touch-action:none;background:#101b2b}
+  .overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(5,10,19,.76);backdrop-filter:blur(5px);z-index:4}
+  .modal{width:min(590px,100%);max-height:100%;overflow:auto;background:linear-gradient(160deg,#1b2a41,#111b2c);border:1px solid #4a6281;border-radius:17px;padding:clamp(17px,3.5vw,27px);box-shadow:0 20px 70px #0009}
+  .modal h2{font-size:clamp(21px,4vw,29px);margin:0 0 5px}
+  .modal p{color:var(--muted);font-size:13px;line-height:1.55;margin:5px 0 16px}
+  .group-title{font-size:12px;color:#a9bdd8;margin:16px 0 8px;letter-spacing:.08em}
+  .choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  .choices.maps{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .choice{background:#142239;border:1px solid #344a67;color:var(--ink);border-radius:11px;padding:11px;text-align:left;min-height:58px}
+  .choice.selected{border-color:#8bd7ff;background:#1c3551;box-shadow:inset 0 0 0 1px #8bd7ff55}
+  .choice b{display:block;font-size:14px;margin-bottom:3px}
+  .choice span{font-size:11px;color:#a9bbd2}
+  .primary{width:100%;margin-top:19px;padding:13px 16px;border:0;border-radius:11px;background:linear-gradient(100deg,#4aa9e8,#67d5d1);color:#071626;font-weight:800;font-size:15px;box-shadow:0 8px 25px #55bce733}
+  .primary:hover{filter:brightness(1.08)}
+  .hidden{display:none!important}
+  .end-icon{font-size:38px;margin-bottom:7px}
+  .controls-info{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:11px}
+  .info-card{border:1px solid #253750;background:#111c2d;border-radius:10px;padding:9px 11px;font-size:11px;color:var(--muted);line-height:1.55}
+  .info-card b{display:block;font-size:12px;color:var(--ink);margin-bottom:3px}
+  kbd{font:600 10px ui-monospace,monospace;background:#26364e;color:#edf5ff;border:1px solid #425773;border-radius:4px;padding:2px 5px;white-space:nowrap}
+  .help{color:#8295b2;font-size:11px;line-height:1.5;margin:9px 2px 0}
+  .touch-controls{display:none;gap:12px;margin-top:12px}
+  .touch-pad{flex:1;min-width:0;border:1px solid #2c405c;background:#111c2c;border-radius:13px;padding:9px}
+  .touch-pad h3{font-size:12px;margin:0 0 7px;color:#cbd9ed}
+  .pad-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+  .pad-btn{border:1px solid #3b506b;border-radius:9px;background:#1b2b42;color:#eaf3ff;min-height:40px;font-size:13px;touch-action:none;user-select:none;-webkit-user-select:none}
+  .pad-btn:active{background:#385574}
+  .pad-btn.fire{background:#553c26;border-color:#997144;color:#ffe1a2;font-weight:800}
+  footer{text-align:center;color:#778ba8;font-size:11px;margin:12px 0 3px}
+  @media (hover:none), (max-width:700px){body{padding:9px}.touch-controls{display:flex}.controls-info{grid-template-columns:1fr}.info-card:nth-child(3){display:none}.top-actions{margin-left:auto}}
+  @media(max-width:420px){.choices.maps{grid-template-columns:1fr}.touch-controls{gap:7px}.touch-pad{padding:7px}.pad-btn{min-height:37px}.scorebar{gap:5px}.player-chip{padding:6px 8px;font-size:11px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><div class="logo">▣</div><div><h1>迷宮坦克：反彈競技場</h1><div class="sub">本地同屏 · 反彈彈道 · 迷宮競技</div></div></div>
+    <div class="top-actions"><button class="small-btn" id="menuBtn">返回選單</button><button class="small-btn" id="restartBtn">重新開始</button></div>
+  </header>
+  <div class="scorebar" id="scorebar"></div>
+  <main>
+    <div class="arena">
+      <canvas id="game" width="960" height="640" aria-label="迷宮坦克遊戲畫面"></canvas>
+      <div class="overlay" id="menuOverlay">
+        <div class="modal">
+          <h2>選擇競技設定</h2>
+          <p>在迷宮中移動並發射會反彈的能量彈。留意牆面反射角度，彈丸也可能反彈回發射者身上。</p>
+          <div class="group-title">玩家人數</div>
+          <div class="choices" id="playerChoices">
+            <button class="choice selected" data-players="2"><b>雙人對戰</b><span>黃色 vs 藍色</span></button>
+            <button class="choice" data-players="3"><b>三人混戰</b><span>加入綠色玩家</span></button>
+          </div>
+          <div class="group-title">選擇迷宮</div>
+          <div class="choices maps" id="mapChoices">
+            <button class="choice selected" data-map="0"><b>01 · 十字巷道</b><span>通道交錯，節奏均衡</span></button>
+            <button class="choice" data-map="1"><b>02 · 中央堡壘</b><span>中央障礙較密集</span></button>
+            <button class="choice" data-map="2"><b>03 · 螺旋迴廊</b><span>曲折路線，視線受限</span></button>
+          </div>
+          <button class="primary" id="startBtn">開始遊戲</button>
+        </div>
+      </div>
+      <div class="overlay hidden" id="endOverlay">
+        <div class="modal" style="text-align:center;max-width:420px">
+          <div class="end-icon">✦</div><h2 id="endTitle">黃色玩家獲勝</h2>
+          <p id="endText">本回合結束。</p>
+          <button class="primary" id="againBtn">再玩一局</button>
+          <button class="small-btn" id="endMenuBtn" style="margin-top:9px;width:100%">更換人數或地圖</button>
+        </div>
+      </div>
+    </div>
+    <div class="touch-controls" id="touchControls">
+      <div class="touch-pad">
+        <h3><span style="color:var(--yellow)">●</span> 玩家1（黃色）</h3>
+        <div class="pad-grid">
+          <button class="pad-btn" data-code="a">↶ 左轉</button><button class="pad-btn" data-code="w">前進</button><button class="pad-btn" data-code="d">右轉 ↷</button>
+          <button class="pad-btn" data-code="s" style="grid-column:2">後退</button><button class="pad-btn fire" data-code="q" style="grid-column:3">蓄力發射</button>
+        </div>
+      </div>
+      <div class="touch-pad" id="p2Touch">
+        <h3><span style="color:var(--blue)">●</span> 玩家2（藍色）</h3>
+        <div class="pad-grid">
+          <button class="pad-btn" data-code="ArrowLeft">↶ 左轉</button><button class="pad-btn" data-code="ArrowUp">前進</button><button class="pad-btn" data-code="ArrowRight">右轉 ↷</button>
+          <button class="pad-btn" data-code="ArrowDown" style="grid-column:2">後退</button><button class="pad-btn fire" data-code=" ">蓄力發射</button>
+        </div>
+      </div>
+    </div>
+    <div class="controls-info">
+      <div class="info-card"><b><span style="color:var(--yellow)">●</span> 玩家1 · 黃色</b><kbd>W</kbd>/<kbd>S</kbd> 前進／後退　<kbd>A</kbd>/<kbd>D</kbd> 旋轉<br><kbd>Q</kbd> 按住蓄力，放開發射</div>
+      <div class="info-card"><b><span style="color:var(--blue)">●</span> 玩家2 · 藍色</b><kbd>↑</kbd>/<kbd>↓</kbd> 前進／後退　<kbd>←</kbd>/<kbd>→</kbd> 旋轉<br><kbd>Space</kbd> 按住蓄力，放開發射</div>
+      <div class="info-card"><b><span style="color:var(--green)">●</span> 玩家3 · 綠色</b>滑鼠移動控制坦克朝向與前進目標<br>滑鼠左鍵按住蓄力，放開發射</div>
+    </div>
+    <div class="help">規則：每輛坦克一命；撞上硬牆不能通過；磚牆可被炮彈擊碎；炮彈碰到牆面會反彈，擊中任何坦克（包含自己的坦克）都會使其出局。觸控螢幕可使用下方虛擬按鍵。</div>
+  </main>
+  <footer>原創 Canvas 街機小遊戲 · 單檔 HTML，無需外部素材或套件</footer>
+</div>
+<script>
+(() => {
+  'use strict';
+  const W=960,H=640,canvas=document.getElementById('game'),ctx=canvas.getContext('2d');
+  const $=id=>document.getElementById(id);
+  const COLORS=['#ffd34e','#54b9ff','#69e39a'];
+  const NAMES=['玩家1 · 黃色','玩家2 · 藍色','玩家3 · 綠色'];
+  const R=15, BULLET_R=5;
+  let selectedPlayers=2,selectedMap=0,players=[],walls=[],bullets=[],particles=[],state='menu';
+  let lastTime=0,scoreTimer=0,mouse={x:850,y:320,inside:false},charge={},keys=Object.create(null),mapName='';
+  const maps=[
+    {name:'十字巷道',hard:[
+      [205,35,22,180],[205,285,22,155],[205,500,22,105],
+      [395,115,22,160],[395,355,22,250],
+      [585,35,22,160],[585,260,22,150],[585,475,22,130],
+      [775,135,22,165],[775,385,22,220],
+      [95,225,110,20],[225,225,115,20],[505,225,105,20],[690,225,105,20],
+      [290,425,105,20],[420,425,110,20],[650,425,125,20]
+    ],brick:[[300,75,48,21],[500,520,48,21],[700,315,48,21],[95,365,48,21]]},
+    {name:'中央堡壘',hard:[
+      [285,115,22,165],[285,360,22,165],[655,115,22,165],[655,360,22,165],
+      [375,185,210,22],[375,435,210,22],
+      [465,35,22,105],[465,500,22,105],
+      [105,210,105,22],[105,410,105,22],[750,210,105,22],[750,410,105,22],
+      [95,300,145,20],[720,300,145,20]
+    ],brick:[[355,300,48,21],[555,300,48,21],[465,255,48,21],[465,365,48,21],[150,90,48,21],[760,530,48,21]]},
+    {name:'螺旋迴廊',hard:[
+      [210,35,22,365],[210,465,22,140],[210,465,300,22],
+      [330,145,22,225],[330,145,310,22],[520,145,22,340],
+      [520,465,225,22],[725,255,22,232],[640,255,107,22],
+      [640,255,22,100],[95,520,115,22],[95,95,22,170],
+      [95,245,145,22],[825,95,22,145],[725,95,122,22]
+    ],brick:[[400,520,48,21],[600,90,48,21],[395,390,48,21],[790,390,48,21]]}
+  ];
+
+  function rectsForMap(index){
+    const m=maps[index];
+    walls=m.hard.map(a=>({x:a[0],y:a[1],w:a[2],h:a[3],type:'hard',alive:true}));
+    m.brick.forEach(a=>walls.push({x:a[0],y:a[1],w:a[2],h:a[3],type:'brick',alive:true}));
+    // The outer frame is handled as a solid boundary by the physics system.
+  }
+  function circleRect(cx,cy,r,rec){
+    const px=Math.max(rec.x,Math.min(cx,rec.x+rec.w));
+    const py=Math.max(rec.y,Math.min(cy,rec.y+rec.h));
+    const dx=cx-px,dy=cy-py;
+    return dx*dx+dy*dy<r*r;
+  }
+  function blocked(x,y,r){
+    if(x-r<22||x+r>W-22||y-r<22||y+r>H-22)return true;
+    return walls.some(w=>w.alive&&circleRect(x,y,r,w));
+  }
+  function tankBlocked(t,x,y){
+    if(blocked(x,y,R))return true;
+    return players.some(o=>o!==t&&o.alive&&Math.hypot(o.x-x,o.y-y)<R*1.75);
+  }
+  function makePlayers(){
+    const spawns=[{x:78,y:82,a:0.55},{x:882,y:558,a:-2.6},{x:78,y:558,a:-0.55}];
+    players=Array.from({length:selectedPlayers},(_,i)=>({...spawns[i],id:i,color:COLORS[i],name:NAMES[i],alive:true,move:0,turn:0}));
+  }
+  function startGame(){
+    rectsForMap(selectedMap);makePlayers();bullets=[];particles=[];charge={};keys=Object.create(null);state='playing';
+    $('menuOverlay').classList.add('hidden');$('endOverlay').classList.add('hidden');
+    $('p2Touch').style.display=selectedPlayers===2?'':'none';
+    updateScorebar();
+    lastTime=performance.now();
+  }
+  function showMenu(){state='menu';$('menuOverlay').classList.remove('hidden');$('endOverlay').classList.add('hidden');$('scorebar').innerHTML='';}
+  function updateScorebar(){
+    $('scorebar').innerHTML=players.map(p=>`<div class="player-chip"><i class="dot" style="background:${p.color};color:${p.color}"></i><strong>${p.name}</strong><span>${p.alive?'存活':'出局'}</span></div>`).join('')+`<div class="player-chip">地圖：<strong>${maps[selectedMap].name}</strong></div>`;
+  }
+  function finishRound(){
+    const alive=players.filter(p=>p.alive);
+    state='over';
+    if(alive.length===1){$('endTitle').textContent=alive[0].name+' 獲勝！';$('endText').textContent='最後留在競技場上的坦克取得本回合勝利。';}
+    else{$('endTitle').textContent='平手！';$('endText').textContent='所有坦克同時出局，本回合沒有勝者。';}
+    $('endOverlay').classList.remove('hidden');updateScorebar();
+  }
+  function spawnExplosion(x,y,color,big=true){
+    const n=big?24:9;
+    for(let i=0;i<n;i++){
+      const a=Math.random()*Math.PI*2,s=(big?65:35)+Math.random()*(big?180:75);
+      particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:.35+Math.random()*.5,max:.85,size:2+Math.random()*4,color});
+    }
+    particles.push({x,y,vx:0,vy:0,life:.22,max:.22,size:big?24:12,color:'#fff'});
+  }
+  function beginCharge(id){if(state!=='playing'||charge[id])return;const p=players[id];if(!p||!p.alive)return;charge[id]={start:performance.now()};}
+  function releaseCharge(id){
+    const c=charge[id];if(!c)return;delete charge[id];
+    const p=players[id];if(state!=='playing'||!p||!p.alive)return;
+    const held=Math.max(0,Math.min(1500,performance.now()-c.start));
+    const power=held/1500, speed=390+power*390;
+    const muzzle=R+12;
+    bullets.push({x:p.x+Math.cos(p.a)*muzzle,y:p.y+Math.sin(p.a)*muzzle,px:p.x+Math.cos(p.a)*muzzle,py:p.y+Math.sin(p.a)*muzzle,vx:Math.cos(p.a)*speed,vy:Math.sin(p.a)*speed,life:6.5,owner:id,color:p.color,trail:[]});
+    spawnExplosion(p.x+Math.cos(p.a)*muzzle,p.y+Math.sin(p.a)*muzzle,p.color,false);
+  }
+  function setKey(code,down){
+    const c=code==='Space'?' ':code;
+    if(down){if(keys[c])return;keys[c]=true;if(c==='q')beginCharge(0);if(c===' ')beginCharge(1);}
+    else{keys[c]=false;if(c==='q')releaseCharge(0);if(c===' ')releaseCharge(1);}
+  }
+  window.addEventListener('keydown',e=>{
+    const k=e.key===' '?' ':e.key.length===1?e.key.toLowerCase():e.key;
+    if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(k))e.preventDefault();
+    setKey(k,true);
+  });
+  window.addEventListener('keyup',e=>{const k=e.key===' '?' ':e.key.length===1?e.key.toLowerCase():e.key;setKey(k,false);});
+  window.addEventListener('blur',()=>{Object.keys(keys).forEach(k=>setKey(k,false));Object.keys(charge).forEach(id=>releaseCharge(Number(id)));});
+  document.querySelectorAll('.pad-btn').forEach(btn=>{
+    const code=btn.dataset.code;
+    const down=e=>{e.preventDefault();btn.setPointerCapture?.(e.pointerId);setKey(code,true);};
+    const up=e=>{e.preventDefault();setKey(code,false);};
+    btn.addEventListener('pointerdown',down);btn.addEventListener('pointerup',up);btn.addEventListener('pointercancel',up);btn.addEventListener('lostpointercapture',up);
+  });
+  function pointerPos(e){const r=canvas.getBoundingClientRect();return {x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height};}
+  canvas.addEventListener('pointermove',e=>{const p=pointerPos(e);mouse.x=p.x;mouse.y=p.y;mouse.inside=true;});
+  canvas.addEventListener('pointerleave',()=>{mouse.inside=false;});
+  canvas.addEventListener('pointerdown',e=>{
+    if(e.pointerType==='mouse'&&e.button===0&&selectedPlayers===3&&state==='playing'){e.preventDefault();beginCharge(2);}
+  });
+  window.addEventListener('pointerup',e=>{if(e.pointerType==='mouse'&&e.button===0)releaseCharge(2);});
+  canvas.addEventListener('contextmenu',e=>e.preventDefault());
+
+  function updateTank(t,dt){
+    if(!t.alive)return;
+    if(t.id===0){t.turn=(keys.a?-1:0)+(keys.d?1:0);t.move=(keys.w?1:0)+(keys.s?-1:0);}
+    else if(t.id===1){t.turn=(keys.ArrowLeft?-1:0)+(keys.ArrowRight?1:0);t.move=(keys.ArrowUp?1:0)+(keys.ArrowDown?-1:0);}
+    else{
+      t.move=0;t.turn=0;
+      if(mouse.inside){const dx=mouse.x-t.x,dy=mouse.y-t.y,dist=Math.hypot(dx,dy);if(dist>9){const target=Math.atan2(dy,dx);let d=((target-t.a+Math.PI*3)%(Math.PI*2))-Math.PI;t.a+=Math.max(-3.0*dt,Math.min(3.0*dt,d));if(Math.abs(d)<.55)t.move=Math.min(1,dist/80);}}
+    }
+    if(t.id!==2)t.a+=t.turn*2.9*dt;
+    if(t.move){const speed=185*t.move*dt,dx=Math.cos(t.a)*speed,dy=Math.sin(t.a)*speed;let nx=t.x+dx,ny=t.y;
+      if(!tankBlocked(t,nx,ny))t.x=nx;
+      nx=t.x;ny=t.y+dy;if(!tankBlocked(t,nx,ny))t.y=ny;
+    }
+  }
+  function hitNormal(b,w){
+    const cx=Math.max(w.x,Math.min(b.x,w.x+w.w)),cy=Math.max(w.y,Math.min(b.y,w.y+w.h));
+    let nx=b.x-cx,ny=b.y-cy,mag=Math.hypot(nx,ny);
+    if(mag>0.001)return {x:nx/mag,y:ny/mag,penetration:BULLET_R-mag};
+    const dl=Math.abs(b.x-w.x),dr=Math.abs(w.x+w.w-b.x),dt=Math.abs(b.y-w.y),db=Math.abs(w.y+w.h-b.y),m=Math.min(dl,dr,dt,db);
+    if(m===dl)return{x:-1,y:0,penetration:BULLET_R+dl};if(m===dr)return{x:1,y:0,penetration:BULLET_R+dr};if(m===dt)return{x:0,y:-1,penetration:BULLET_R+dt};return{x:0,y:1,penetration:BULLET_R+db};
+  }
+  function reflect(b,n){const dot=b.vx*n.x+b.vy*n.y;b.vx-=2*dot*n.x;b.vy-=2*dot*n.y;b.x+=n.x*(Math.max(0,n.penetration)+1);b.y+=n.y*(Math.max(0,n.penetration)+1);}
+  function updateBullets(dt){
+    for(let i=bullets.length-1;i>=0;i--){
+      const b=bullets[i];b.life-=dt;let removed=false;
+      // 小步進行碰撞檢查，避免高速炮彈跨過較薄的牆體。
+      const steps=Math.max(1,Math.ceil(Math.hypot(b.vx,b.vy)*dt/4));
+      const stepDt=dt/steps;
+      for(let step=0;step<steps&&!removed;step++){
+        b.px=b.x;b.py=b.y;b.x+=b.vx*stepDt;b.y+=b.vy*stepDt;
+        // Reflect from the arena's four outer boundaries.
+        if(b.x<BULLET_R+22){b.x=BULLET_R+23;b.vx=Math.abs(b.vx);spawnExplosion(b.x,b.y,b.color,false);}
+        else if(b.x>W-BULLET_R-22){b.x=W-BULLET_R-23;b.vx=-Math.abs(b.vx);spawnExplosion(b.x,b.y,b.color,false);}
+        if(b.y<BULLET_R+22){b.y=BULLET_R+23;b.vy=Math.abs(b.vy);spawnExplosion(b.x,b.y,b.color,false);}
+        else if(b.y>H-BULLET_R-22){b.y=H-BULLET_R-23;b.vy=-Math.abs(b.vy);spawnExplosion(b.x,b.y,b.color,false);}
+        // Solid walls reflect; a brick is destroyed on first impact and the shell reflects.
+        for(const w of walls){
+          if(!w.alive||!circleRect(b.x,b.y,BULLET_R,w))continue;
+          const n=hitNormal(b,w);reflect(b,n);
+          if(w.type==='brick'){w.alive=false;spawnExplosion(w.x+w.w/2,w.y+w.h/2,'#d99a58',true);}
+          else spawnExplosion(b.x,b.y,'#a7c6dc',false);
+          break;
+        }
+        // All tanks are vulnerable, including the tank that fired this shell.
+        for(const t of players){
+          if(!t.alive)continue;
+          if(Math.hypot(t.x-b.x,t.y-b.y)<R+BULLET_R){
+            t.alive=false;spawnExplosion(t.x,t.y,t.color,true);bullets.splice(i,1);removed=true;updateScorebar();break;
+          }
+        }
+      }
+      b.trail.push({x:b.x,y:b.y});if(b.trail.length>8)b.trail.shift();
+      if(!removed&&b.life<=0)bullets.splice(i,1);
+    }
+  }
+  function updateParticles(dt){for(let i=particles.length-1;i>=0;i--){const p=particles[i];p.x+=p.vx*dt;p.y+=p.vy*dt;p.vx*=Math.pow(.05,dt);p.vy*=Math.pow(.05,dt);p.life-=dt;if(p.life<=0)particles.splice(i,1);}}
+  function update(dt){players.forEach(t=>updateTank(t,dt));updateBullets(dt);updateParticles(dt);if(state==='playing'&&players.filter(p=>p.alive).length<=1)finishRound();}
+
+  function drawBackground(){
+    ctx.fillStyle='#101a2a';ctx.fillRect(0,0,W,H);
+    ctx.strokeStyle='rgba(107,142,180,.085)';ctx.lineWidth=1;
+    for(let x=22;x<W;x+=32){ctx.beginPath();ctx.moveTo(x,22);ctx.lineTo(x,H-22);ctx.stroke();}
+    for(let y=22;y<H;y+=32){ctx.beginPath();ctx.moveTo(22,y);ctx.lineTo(W-22,y);ctx.stroke();}
+    ctx.fillStyle='#26364b';ctx.fillRect(0,0,W,22);ctx.fillRect(0,H-22,W,22);ctx.fillRect(0,0,22,H);ctx.fillRect(W-22,0,22,H);
+    ctx.strokeStyle='#526b87';ctx.lineWidth=2;ctx.strokeRect(22,22,W-44,H-44);
+    // Small corner lamps.
+    [[30,30],[W-30,30],[30,H-30],[W-30,H-30]].forEach(([x,y])=>{ctx.fillStyle='#79d7d0';ctx.globalAlpha=.6;ctx.fillRect(x-2,y-2,4,4);ctx.globalAlpha=1;});
+  }
+  function drawWalls(){
+    for(const w of walls){if(!w.alive)continue;
+      if(w.type==='hard'){
+        ctx.fillStyle='#34465e';ctx.fillRect(w.x,w.y,w.w,w.h);
+        ctx.fillStyle='#526a86';ctx.fillRect(w.x+2,w.y+2,w.w-4,4);ctx.fillStyle='#1d2b40';ctx.fillRect(w.x+3,w.y+w.h-5,w.w-6,3);
+        ctx.strokeStyle='#7188a3';ctx.lineWidth=1;ctx.strokeRect(w.x+.5,w.y+.5,w.w-1,w.h-1);
+        if(w.w>w.h){for(let x=w.x+9;x<w.x+w.w-4;x+=16){ctx.fillStyle='#26384e';ctx.fillRect(x,w.y+6,2,w.h-12);}}
+        else{for(let y=w.y+9;y<w.y+w.h-4;y+=16){ctx.fillStyle='#26384e';ctx.fillRect(w.x+6,y,w.w-12,2);}}
+      }else{
+        ctx.fillStyle='#9b643b';ctx.fillRect(w.x,w.y,w.w,w.h);ctx.fillStyle='#c28650';ctx.fillRect(w.x+2,w.y+2,w.w-4,4);
+        ctx.strokeStyle='#e1a36a';ctx.lineWidth=1;ctx.strokeRect(w.x+.5,w.y+.5,w.w-1,w.h-1);
+        ctx.strokeStyle='#75472f';ctx.beginPath();ctx.moveTo(w.x+13,w.y+4);ctx.lineTo(w.x+18,w.y+12);ctx.lineTo(w.x+27,w.y+8);ctx.moveTo(w.x+34,w.y+4);ctx.lineTo(w.x+30,w.y+16);ctx.stroke();
+      }
+    }
+  }
+  function drawTank(t){
+    if(!t.alive)return;
+    ctx.save();ctx.translate(t.x,t.y);ctx.rotate(t.a);
+    // Tracks
+    ctx.fillStyle='#111823';ctx.strokeStyle='#73849a';ctx.lineWidth=1.3;
+    ctx.beginPath();ctx.roundRect(-17,-13,34,8,3);ctx.fill();ctx.stroke();
+    ctx.beginPath();ctx.roundRect(-17,5,34,8,3);ctx.fill();ctx.stroke();
+    ctx.fillStyle='#9eafc0';for(let x=-12;x<=12;x+=8){ctx.fillRect(x,-11,3,4);ctx.fillRect(x,7,3,4);}
+    // Hull
+    ctx.fillStyle=t.color;ctx.strokeStyle='#f0f5ff';ctx.lineWidth=1.4;
+    ctx.beginPath();ctx.roundRect(-13,-10,26,20,5);ctx.fill();ctx.stroke();
+    ctx.fillStyle='rgba(16,28,44,.34)';ctx.fillRect(-8,-6,16,12);
+    // Barrel and turret
+    ctx.fillStyle='#dbe8f4';ctx.fillRect(2,-3,22,6);ctx.fillStyle='#a9bacb';ctx.fillRect(18,-2,7,4);
+    ctx.fillStyle=t.color;ctx.beginPath();ctx.arc(0,0,7,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#f3f7ff';ctx.stroke();
+    ctx.fillStyle='#24334a';ctx.beginPath();ctx.arc(0,0,2.4,0,Math.PI*2);ctx.fill();
+    ctx.restore();
+    ctx.fillStyle='rgba(5,10,18,.7)';ctx.fillRect(t.x-16,t.y-25,32,3);ctx.fillStyle=t.color;ctx.fillRect(t.x-16,t.y-25,32,3);
+  }
+  function drawBullets(){
+    for(const b of bullets){for(let i=0;i<b.trail.length;i++){const p=b.trail[i];ctx.globalAlpha=(i+1)/b.trail.length*.25;ctx.fillStyle=b.color;ctx.beginPath();ctx.arc(p.x,p.y,2+i*.25,0,Math.PI*2);ctx.fill();}ctx.globalAlpha=1;
+      ctx.shadowBlur=15;ctx.shadowColor=b.color;ctx.fillStyle='#fff7d7';ctx.beginPath();ctx.arc(b.x,b.y,BULLET_R,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
+    }
+  }
+  function drawParticles(){for(const p of particles){ctx.globalAlpha=Math.max(0,p.life/p.max);ctx.fillStyle=p.color;ctx.fillRect(p.x-p.size/2,p.y-p.size/2,p.size,p.size);}ctx.globalAlpha=1;}
+  function drawCharge(){
+    for(const id of Object.keys(charge)){const p=players[Number(id)];if(!p||!p.alive)continue;const v=Math.min(1,(performance.now()-charge[id].start)/1500);ctx.strokeStyle=p.color;ctx.lineWidth=3;ctx.beginPath();ctx.arc(p.x,p.y,22,-Math.PI/2,-Math.PI/2+Math.PI*2*v);ctx.stroke();}
+  }
+  function draw(){drawBackground();drawWalls();drawBullets();players.forEach(drawTank);drawParticles();drawCharge();
+    if(state==='menu'){
+      // Ambient decorative tanks behind the menu.
+      ctx.globalAlpha=.15;ctx.fillStyle='#ffd34e';ctx.beginPath();ctx.arc(125,120,25,0,Math.PI*2);ctx.fill();ctx.fillStyle='#54b9ff';ctx.beginPath();ctx.arc(835,510,25,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1;
+    }
+  }
+  function frame(now){const dt=Math.min(.033,Math.max(0,(now-lastTime)/1000||0));lastTime=now;if(state==='playing')update(dt);else updateParticles(dt);draw();scoreTimer+=dt;if(scoreTimer>.25&&state==='playing'){updateScorebar();scoreTimer=0;}requestAnimationFrame(frame);}
+
+  document.querySelectorAll('[data-players]').forEach(btn=>btn.addEventListener('click',()=>{selectedPlayers=Number(btn.dataset.players);document.querySelectorAll('[data-players]').forEach(x=>x.classList.toggle('selected',x===btn));}));
+  document.querySelectorAll('[data-map]').forEach(btn=>btn.addEventListener('click',()=>{selectedMap=Number(btn.dataset.map);document.querySelectorAll('[data-map]').forEach(x=>x.classList.toggle('selected',x===btn));}));
+  $('startBtn').addEventListener('click',startGame);$('restartBtn').addEventListener('click',()=>{if(state==='playing'||state==='over')startGame();else showMenu();});$('againBtn').addEventListener('click',startGame);$('menuBtn').addEventListener('click',showMenu);$('endMenuBtn').addEventListener('click',showMenu);
+  rectsForMap(0);requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
