@@ -1,0 +1,1895 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>坦克動蕩 · Tank Trouble 復刻版</title>
+<style>
+  :root { --ink:#2f3237; --muted:#7b808a; --line:#d5d8de; --accent:#f2b21a; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:#fff; color:var(--ink);
+    font-family:"Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,sans-serif; }
+  body { display:flex; flex-direction:column; align-items:center; justify-content:center;
+    padding:8px 12px; user-select:none; -webkit-user-select:none; }
+  button { font:inherit; color:inherit; cursor:pointer; }
+
+  #stage { display:flex; flex-direction:column; align-items:stretch; }
+  #top { display:flex; align-items:baseline; gap:10px; margin:0 2px 4px; font-size:20px; font-weight:bold; color:#3a3d42; }
+  #top small { font-size:13px; font-weight:normal; color:var(--muted); }
+  #game { display:block; background:#fff; }
+
+  #bar { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:6px; min-height:56px; }
+  #scores { display:flex; align-items:center; justify-content:space-around; flex:1; gap:10px; }
+  .sc { display:flex; align-items:center; gap:6px; transition:opacity .2s; }
+  .sc canvas { width:80px; height:48px; }
+  .sc b { font-size:26px; color:#555a63; font-weight:normal; min-width:34px; text-align:left; }
+  .sc.dead { opacity:.3; }
+  .tool { display:flex; align-items:center; gap:6px; background:none; border:none; color:#6c717b; font-size:14px; padding:4px 6px; }
+  .tool:hover { color:#222; }
+  .tool .ic { width:30px; height:30px; border-radius:50%; background:#5e6168; color:#fff; display:flex;
+    align-items:center; justify-content:center; font-size:16px; }
+  #hint { color:var(--muted); font-size:12px; text-align:center; margin-top:2px; }
+  .sc .it { font-size:13px; color:#fff; padding:2px 8px; border-radius:999px; min-width:112px;
+    text-align:center; white-space:nowrap; visibility:hidden; }
+
+  .overlay { position:fixed; inset:0; background:rgba(255,255,255,.93); display:flex; align-items:center;
+    justify-content:center; overflow:auto; padding:16px; z-index:10; }
+  .overlay.hidden { display:none; }
+  .panel { background:#fff; border:1px solid var(--line); border-radius:14px;
+    padding:22px 26px; max-width:820px; width:100%; box-shadow:0 8px 34px #0002; }
+  .panel h1 { margin:0 0 2px; font-size:28px; }
+  .panel h1 small { font-size:14px; color:var(--muted); font-weight:normal; margin-left:8px; }
+  .panel h3 { margin:16px 0 8px; font-size:15px; color:#4a4e57; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; }
+  .opt { padding:8px 24px; border-radius:10px; background:#f3f4f6; border:2px solid #d9dce2; font-size:16px; }
+  .opt.sel, .map.sel { border-color:var(--accent); background:#fff8e6; }
+  .maps { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:10px; }
+  .map { display:flex; flex-direction:column; gap:4px; align-items:center; padding:8px; border-radius:10px;
+    background:#f3f4f6; border:2px solid #d9dce2; text-align:center; }
+  .map canvas { width:100%; height:auto; border-radius:4px; }
+  .map b { font-size:15px; }
+  .map span { font-size:12px; color:var(--muted); }
+  .ctrl { width:100%; border-collapse:collapse; font-size:14px; }
+  .ctrl td { padding:5px 6px; border-top:1px solid var(--line); vertical-align:top; }
+  .ctrl td:first-child { white-space:nowrap; font-weight:bold; width:1%; }
+  .dot { display:inline-block; width:11px; height:11px; border-radius:50%; margin-right:6px; }
+  kbd { background:#f3f4f6; border:1px solid #c5c9d1; border-bottom-width:2px; border-radius:4px; padding:0 6px; font-size:12px; margin-right:2px; }
+  .rules { font-size:13px; color:var(--muted); line-height:1.6; margin:10px 0 0; }
+  .start { margin-top:18px; width:100%; padding:13px; font-size:18px; font-weight:bold; border-radius:12px;
+    background:var(--accent); color:#2a1f00; border:none; }
+  .start:hover { filter:brightness(1.06); }
+  .chip { display:inline-flex; align-items:center; gap:7px; padding:4px 12px; border-radius:999px;
+    background:#f3f4f6; border:1px solid var(--line); font-size:15px; }
+  .chip i { width:12px; height:12px; border-radius:50%; display:inline-block; }
+  .chip b { font-size:18px; }
+  .res { text-align:center; max-width:520px; }
+  .res h2 { font-size:34px; margin:6px 0 14px; }
+  .res .row { justify-content:center; margin-bottom:18px; }
+  .res .btns { display:flex; gap:10px; }
+  .res .btns button { flex:1; padding:12px; border-radius:10px; border:2px solid #d9dce2; background:#f3f4f6; font-size:16px; }
+  .res .btns button.main { background:var(--accent); color:#2a1f00; border-color:var(--accent); font-weight:bold; }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <div id="top">坦克動蕩 <small id="mapname"></small></div>
+  <canvas id="game" width="1018" height="658"></canvas>
+  <div id="bar">
+    <button class="tool" id="sndBtn" title="音效開關（M）"><span class="ic">🔊</span></button>
+    <div id="scores"></div>
+    <button class="tool" id="barMenu" title="回選單（Esc）"><span class="ic">←</span>菜單</button>
+  </div>
+  <div id="hint">Esc：回選單　R：重開本局　P：暫停　M：靜音　｜　按住發射鍵蓄力，越久砲彈越快　｜　撿 G／B／R／L 道具</div>
+</div>
+
+<!-- 開始選單 -->
+<div id="menu" class="overlay">
+  <div class="panel">
+    <h1>坦克動蕩 <small>Tank Trouble 復刻版</small></h1>
+
+    <h3>① 玩家人數</h3>
+    <div class="row" id="playerBtns">
+      <button class="opt sel" data-n="2">2 人</button>
+      <button class="opt" data-n="3">3 人</button>
+    </div>
+
+    <h3>② 選擇地圖</h3>
+    <div class="maps" id="mapList"></div>
+
+    <h3>③ 操作方式</h3>
+    <table class="ctrl">
+      <tr><td><i class="dot" style="background:#f2b21a"></i>玩家1 黃</td>
+          <td><kbd>W</kbd><kbd>S</kbd> 前進／後退　<kbd>A</kbd><kbd>D</kbd> 旋轉車身　<kbd>Q</kbd> 發射（按住蓄力，放開發射）</td></tr>
+      <tr><td><i class="dot" style="background:#3b82d6"></i>玩家2 藍</td>
+          <td><kbd>↑</kbd><kbd>↓</kbd> 前進／後退　<kbd>←</kbd><kbd>→</kbd> 旋轉車身　<kbd>空白鍵</kbd> 發射（按住蓄力，放開發射）</td></tr>
+      <tr><td><i class="dot" style="background:#3aa655"></i>玩家3 綠<br><span style="font-weight:normal;color:#7b808a">（3 人模式）</span></td>
+          <td>滑鼠：坦克朝游標方向轉向並前進（游標靠近時停止）　<kbd>滑鼠左鍵</kbd> 發射（按住蓄力，放開發射）</td></tr>
+    </table>
+    <p class="rules">
+      砲彈碰牆會鏡面反彈，反彈後<b>連自己也會打到</b>。坦克被擊中即爆炸，最後存活者獲勝。
+      棕色牆段是磚牆，一發就能擊碎；深灰色鋼牆打不穿，砲彈最多反彈 3 次、飛行 5 秒後消失。
+      <b>草叢</b>可以走進去藏身（會遮住視線，砲彈照樣穿過）；<b>水面</b>坦克過不去，但砲彈可以飛過。
+      按住發射鍵蓄力 0.6 秒可讓砲彈加速到最快；發射後有 0.35 秒冷卻。
+    </p>
+    <p class="rules">
+      <b>道具</b>：地圖上每隔 8～12 秒會刷新一個道具方塊（最多同時 2 個），開過去就能拾取。
+      <b>G 加特林</b> 6 秒內按住連射；<b>B 破片炸彈</b> 爆炸後向 8 方向濺射碎片；
+      <b>R 遙控導彈</b> 飛行時用方向鍵轉向／調速（滑鼠玩家朝游標轉向），期間坦克原地不動；
+      <b>L 激光</b> 按住瞄準、放開發射，光束可反射 3 次並穿透磚牆。除加特林外，道具不會倒數，用完彈藥才消失。
+    </p>
+    <button class="start" id="startBtn">開始遊戲（Enter）</button>
+  </div>
+</div>
+
+<!-- 結算畫面 -->
+<div id="result" class="overlay hidden">
+  <div class="panel res">
+    <h2 id="resTitle"></h2>
+    <div class="row" id="resScore"></div>
+    <div class="btns">
+      <button class="main" id="againBtn">再來一局（Enter）</button>
+      <button id="menuBtn">回選單（Esc）</button>
+    </div>
+  </div>
+</div>
+
+<script>
+'use strict';
+
+/* =====================================================================
+ *  常數
+ * ===================================================================== */
+const S = 90;                  // 一格迷宮的邊長（像素）
+const PAD = 14;                // 畫布四周留白
+const WALL = 6;                // 牆的粗細（繪製與碰撞共用）
+const TAU = Math.PI * 2;
+
+/* =====================================================================
+ *  CONFIG：所有可調參數集中在這裡（改數字即可調手感，不用動程式）
+ * ===================================================================== */
+const CONFIG = {
+  tank: {
+    fwdSpeed: 140,        // 前進速度 px/s
+    backRatio: 0.7,       // 後退速度 = 前進速度 × 此比例（140 × 0.7 = 98）
+    turnSpeed: 3.5,       // 旋轉速度 rad/s（原地也能轉）
+    mouseTurnMul: 1.2,    // 滑鼠玩家的轉向倍率
+    radius: 13,           // 坦克碰撞半徑（撞牆、撞水用）
+    hitRadius: 12,        // 坦克被砲彈命中的判定半徑
+    muzzle: 24            // 砲口距車身中心
+  },
+  bullet: {
+    baseSpeed: 420,       // 基準初速 px/s
+    speedMinMul: 0.7,     // 不蓄力（點射）時的倍率
+    speedMaxMul: 1.3,     // 蓄滿力時的倍率
+    chargeTime: 0.6,      // 蓄滿力所需秒數
+    cooldown: 0.35,       // 發射後的冷卻秒數
+    radius: 4,            // 砲彈半徑 px
+    maxBounces: 3,        // 最多反彈次數，第 4 次碰鋼牆就消失
+    life: 5,              // 砲彈壽命秒數
+    bounceKeep: 0.95,     // 每次反彈保留的速度比例
+    maxPerTank: 5,        // 每輛坦克同時在場的砲彈上限
+    selfImmune: 0.1,      // 剛發射的這幾秒不會傷到自己（避免砲口自殺）
+    trailLen: 8           // 飛行尾跡點數
+  },
+  brick: {
+    hp: 1                 // 磚牆耐久：被擊中幾次後破壞
+  },
+  fx: {
+    shakeTime: 0.15,      // 坦克被擊毀時的螢幕震動秒數
+    shakeMag: 6,          // 震動起始幅度 px（會線性衰減到 0）
+    ghostTime: 0.3,       // 反彈殘影停留秒數
+    sparkCount: 8,        // 鋼牆反彈火花數量
+    debrisCount: 12       // 磚牆破壞碎片數量
+  },
+  terrain: {
+    grassAlpha: 0.82      // 草叢遮蔽程度（越大越看不到裡面的坦克）
+  },
+  map: {
+    minSpawnGap: 2        // 出生點之間至少隔幾格（中間隔 2 格 → 格距至少 3）
+  },
+  ui: {
+    introTime: 1.6        // 開局顯示地圖名稱的秒數（期間坦克不能動）
+  },
+  items: {
+    showMarkers: false,   // 除錯：是否畫出道具刷新點（遊戲中按 I 切換）
+    firstSpawnDelay: 5,   // 開局後第一次刷新的延遲秒數
+    spawnMin: 8,          // 之後每隔 spawnMin ~ spawnMax 秒刷新 1 個
+    spawnMax: 12,
+    maxOnField: 2,        // 場上最多同時存在幾個道具
+    pickupRadius: 22,     // 坦克中心離道具中心小於此距離即拾取
+    minDistTank: 80,      // 刷新時，離任何存活坦克至少這麼遠
+    size: 22,             // 道具方塊的繪製邊長
+    // 加特林：唯一有倒數時間的道具，時間到恢復普通砲彈
+    gatling: { name: '加特林', color: '#e8702a', time: 6, interval: 0.08, speed: 520, radius: 2.5, life: 3 },
+    // 其餘道具：不倒數，沒有開火就不消耗，用完 ammo 才消失
+    bomb: { name: '破片炸彈', color: '#c93a3a', ammo: 2, cooldown: 0.5, speed: 300, fuse: 1,
+            fragCount: 8, fragSpeed: 260, fragLife: 0.6, fragRadius: 3, blastRadius: 60 },
+    missile: { name: '遙控導彈', color: '#8a5ad6', ammo: 1, cooldown: 0.5, speed: 240, minSpeed: 140,
+               maxSpeed: 360, accel: 160, turnSpeed: 3, life: 2, radius: 4, blastRadius: 50 },
+    laser: { name: '激光', color: '#14b0c4', ammo: 3, cooldown: 1.5, fade: 0.1, width: 4,
+             maxBounces: 3,      // 最多反射幾次（第 4 次撞鋼牆就停）
+             maxLength: 1500 }   // 光束總長度上限 px（所有線段加總）
+  }
+};
+
+const PLAYERS = [
+  { name: '黃色', color: '#f2b21a', dark: '#7a5200', light: '#ffd566',
+    keys: { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD', fire: 'KeyQ' } },
+  { name: '藍色', color: '#3b82d6', dark: '#173f73', light: '#86b7f0',
+    keys: { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', fire: 'Space' } },
+  { name: '綠色', color: '#3aa655', dark: '#175028', light: '#86d79a', mouse: true }
+];
+
+/* =====================================================================
+ *  地圖：牆畫在格線上（和原版一樣是細線牆）
+ *  H[y][c]：第 y 條橫線上、第 c 格的牆   V[x][r]：第 x 條直線上、第 r 列的牆
+ *  值：0 無牆　1 實心牆　2 磚牆（可被擊碎）
+ * ===================================================================== */
+// 線段格式：['H', y, x1, x2, brick] 或 ['V', x, y1, y2, brick]（座標為格線交點）
+function buildFromSegs(cols, rows, segs) {
+  const H = Array.from({ length: rows + 1 }, () => Array(cols).fill(0));
+  const V = Array.from({ length: cols + 1 }, () => Array(rows).fill(0));
+  for (let c = 0; c < cols; c++) { H[0][c] = 1; H[rows][c] = 1; }
+  for (let r = 0; r < rows; r++) { V[0][r] = 1; V[cols][r] = 1; }
+  for (const [k, a, b1, b2, brick] of segs) {
+    const v = brick ? 2 : 1;
+    if (k === 'H') for (let x = b1; x < b2; x++) H[a][x] = v;
+    else for (let y = b1; y < b2; y++) V[a][y] = v;
+  }
+  return { cols, rows, H, V };
+}
+function mirrorX(segs, cols) {
+  return segs.map(([k, a, b1, b2, br]) => k === 'H' ? ['H', a, cols - b2, cols - b1, br] : ['V', cols - a, b1, b2, br]);
+}
+function mirrorY(segs, rows) {
+  return segs.map(([k, a, b1, b2, br]) => k === 'H' ? ['H', rows - a, b1, b2, br] : ['V', a, rows - b2, rows - b1, br]);
+}
+function mirror4(segs, cols, rows) {
+  const sx = [...segs, ...mirrorX(segs, cols)];
+  return [...sx, ...mirrorY(sx, rows)];
+}
+
+// 依截圖重現的大廳地圖（11 × 7），再加幾段磚牆
+const SEGS_HALL = [
+  ['V', 6, 0, 1],
+  ['H', 1, 1, 2], ['V', 1, 1, 3], ['H', 3, 1, 2],
+  ['H', 2, 2, 4], ['V', 4, 1, 3],
+  ['V', 5, 1, 2], ['V', 6, 2, 3],
+  ['V', 7, 1, 2], ['V', 8, 1, 3], ['H', 3, 7, 8],
+  ['H', 1, 9, 10], ['V', 10, 1, 2], ['V', 9, 2, 3], ['H', 3, 9, 11],
+  ['V', 3, 3, 5], ['H', 4, 2, 3], ['H', 4, 4, 6], ['H', 4, 8, 9],
+  ['H', 5, 1, 2], ['H', 5, 4, 5], ['V', 5, 5, 6], ['V', 6, 5, 6], ['H', 5, 7, 8], ['H', 6, 2, 3],
+  // 磚牆
+  ['V', 2, 4, 6, 1], ['V', 9, 4, 6, 1], ['H', 2, 5, 6, 1]
+];
+// 地圖 1：對稱四角死胡同（四個角落各有一條只有單一入口的 L 形死巷）
+const SEGS_DEADEND = mirror4([
+  ['V', 2, 0, 2], ['H', 2, 1, 2],           // 角落死巷（入口在 (0,2) 一側）
+  ['V', 4, 2, 4], ['H', 3, 5, 6],           // 中場鋼牆
+  ['H', 1, 3, 4, 1]                         // 巷口外的一小段磚牆
+], 12, 8);
+// 地圖 2：中央十字鋼牆 ＋ 四角磚牆
+const SEGS_CROSS = mirror4([
+  ['V', 6, 2, 4], ['H', 4, 4, 6],           // 中央十字鋼牆（打不穿）
+  ['V', 2, 0, 2, 1], ['H', 2, 0, 1, 1],     // 四角磚牆掩體（可擊碎）
+  ['H', 2, 5, 6, 1]                         // 十字上下兩端的磚牆
+], 12, 8);
+// 地圖 3：長廊反彈圖（三道長牆切出四條長廊，牆中間有磚牆「窗口」可轟開抄捷徑）
+const SEGS_CORRIDOR = [
+  ['H', 2, 1, 5], ['H', 2, 5, 7, 1], ['H', 2, 7, 12],
+  ['H', 4, 0, 5], ['H', 4, 5, 7, 1], ['H', 4, 7, 11],
+  ['H', 6, 1, 5], ['H', 6, 5, 7, 1], ['H', 6, 7, 12],
+  ['V', 6, 0, 1], ['V', 6, 6, 7], ['V', 3, 3, 4], ['V', 9, 4, 5]
+];
+// 地圖 4：草叢與水面（牆很少，地形為主）
+const SEGS_GRASSWATER = mirror4([
+  ['V', 3, 0, 1], ['V', 5, 0, 1], ['H', 2, 0, 2, 1]
+], 12, 8);
+// 地形：'.' 空地　'g' 草叢（坦克可進、遮蔽視線、砲彈穿過）　'w' 水面（坦克不可進、砲彈穿過）
+const TERRAIN_GRASSWATER = [
+  '.....gg.....',
+  '............',
+  '...ww..ww...',
+  '.g.wwggww.g.',
+  '.g.wwggww.g.',
+  '...ww..ww...',
+  '............',
+  '.....gg.....'
+];
+const TERR_NONE = 0, TERR_GRASS = 1, TERR_WATER = 2;
+
+// spawns：玩家出生格；items：道具刷新點（預留資料，道具系統尚未實作）
+const MAPS = [
+  { name: '四角死胡同', desc: '四角各有一條單入口死巷', cols: 12, rows: 8, segs: SEGS_DEADEND,
+    spawns: [[0, 0], [11, 7], [11, 0]], items: [[5, 3], [6, 4], [2, 4], [9, 3]] },
+  { name: '十字鋼牆', desc: '中央鋼牆十字，四角磚牆掩體', cols: 12, rows: 8, segs: SEGS_CROSS,
+    spawns: [[0, 0], [11, 7], [11, 0]], items: [[3, 3], [8, 4], [5, 1], [6, 6]] },
+  { name: '長廊反彈', desc: '長長的走廊，適合打多次反彈', cols: 12, rows: 8, segs: SEGS_CORRIDOR,
+    spawns: [[11, 0], [0, 7], [0, 3]], items: [[5, 1], [6, 3], [5, 5], [6, 7]] },
+  { name: '草叢水岸', desc: '草叢藏身、水面擋路（砲彈可穿過）', cols: 12, rows: 8, segs: SEGS_GRASSWATER,
+    terrain: TERRAIN_GRASSWATER, spawns: [[0, 0], [11, 7], [11, 0]], items: [[5, 2], [6, 5], [2, 3], [9, 4]] },
+  { name: '經典大廳', desc: '房間與走廊，少量磚牆', cols: 11, rows: 7, segs: SEGS_HALL,
+    spawns: [[0, 0], [10, 6], [10, 0]], items: [[5, 3], [2, 1], [8, 5], [5, 6]] },
+  { name: '隨機迷宮', desc: '每一局重新生成', random: true }
+];
+
+function shuffle(a) {
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+// 隨機迷宮：DFS 挖通道（保證全連通），再隨機拆掉部分牆製造環路，少量牆改磚牆
+function genRandomMap() {
+  const cols = 11, rows = 7;
+  const H = Array.from({ length: rows + 1 }, () => Array(cols).fill(1));
+  const V = Array.from({ length: cols + 1 }, () => Array(rows).fill(1));
+  const seen = Array.from({ length: rows }, () => Array(cols).fill(false));
+  const sx = Math.floor(Math.random() * cols), sy = Math.floor(Math.random() * rows);
+  const stack = [[sx, sy]];
+  seen[sy][sx] = true;
+  while (stack.length) {
+    const [cx, cy] = stack[stack.length - 1];
+    const opts = shuffle([[1, 0], [-1, 0], [0, 1], [0, -1]]).filter(([dx, dy]) => {
+      const nx = cx + dx, ny = cy + dy;
+      return nx >= 0 && ny >= 0 && nx < cols && ny < rows && !seen[ny][nx];
+    });
+    if (!opts.length) { stack.pop(); continue; }
+    const [dx, dy] = opts[0];
+    const nx = cx + dx, ny = cy + dy;
+    seen[ny][nx] = true;
+    if (dx !== 0) V[Math.max(cx, nx)][cy] = 0; else H[Math.max(cy, ny)][cx] = 0;
+    stack.push([nx, ny]);
+  }
+  const loosen = v => {
+    if (v !== 1) return v;
+    const r = Math.random();
+    return r < 0.2 ? 0 : r < 0.27 ? 2 : 1;
+  };
+  for (let y = 1; y < rows; y++) for (let c = 0; c < cols; c++) H[y][c] = loosen(H[y][c]);
+  for (let x = 1; x < cols; x++) for (let r = 0; r < rows; r++) V[x][r] = loosen(V[x][r]);
+  for (let c = 0; c < cols; c++) { H[0][c] = 1; H[rows][c] = 1; }
+  for (let r = 0; r < rows; r++) { V[0][r] = 1; V[cols][r] = 1; }
+  const spawns = pickSpawns(cols, rows);
+  return { cols, rows, H, V, spawns, terrain: parseTerrain(null, cols, rows), items: pickItemSpawns(cols, rows, spawns, 4) };
+}
+// 出生點之間的格距（切比雪夫距離）需 ≥ minSpawnGap + 1，也就是中間至少隔 minSpawnGap 格
+function spawnGapOK(pts) {
+  const need = CONFIG.map.minSpawnGap + 1;
+  for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) {
+    if (Math.max(Math.abs(pts[i][0] - pts[j][0]), Math.abs(pts[i][1] - pts[j][1])) < need) return false;
+  }
+  return true;
+}
+function pickSpawns(cols, rows) {
+  let best = null, bestD = -1;
+  for (let k = 0; k < 300; k++) {
+    const pts = [];
+    for (let i = 0; i < 3; i++) pts.push([Math.floor(Math.random() * cols), Math.floor(Math.random() * rows)]);
+    if (!spawnGapOK(pts)) continue;
+    let d = Infinity;
+    for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) {
+      d = Math.min(d, Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]));
+    }
+    if (d > bestD) { bestD = d; best = pts; }
+  }
+  return best || [[0, 0], [cols - 1, rows - 1], [cols - 1, 0]];
+}
+function pickItemSpawns(cols, rows, spawns, n) {
+  const taken = new Set(spawns.map(p => p.join(',')));
+  const out = [];
+  let guard = 0;
+  while (out.length < n && guard++ < 200) {
+    const p = [Math.floor(Math.random() * cols), Math.floor(Math.random() * rows)];
+    const k = p.join(',');
+    if (taken.has(k)) continue;
+    taken.add(k); out.push(p);
+  }
+  return out;
+}
+// 地形字串（'.' 空地 'g' 草叢 'w' 水面）轉成數字格；rowsStr 為 null 時全是空地
+function parseTerrain(rowsStr, cols, rows) {
+  return Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => {
+    const ch = rowsStr ? rowsStr[r][c] : '.';
+    return ch === 'g' ? TERR_GRASS : ch === 'w' ? TERR_WATER : TERR_NONE;
+  }));
+}
+function makeMapData(def) {
+  if (def.random) return genRandomMap();
+  const d = buildFromSegs(def.cols, def.rows, def.segs);
+  d.spawns = def.spawns;
+  d.terrain = parseTerrain(def.terrain || null, def.cols, def.rows);
+  d.items = def.items || [];
+  return d;
+}
+
+/* =====================================================================
+ *  全域狀態
+ * ===================================================================== */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const stageEl = document.getElementById('stage');
+const scoresEl = document.getElementById('scores');
+const mapNameEl = document.getElementById('mapname');
+const sndBtn = document.getElementById('sndBtn');
+const menuEl = document.getElementById('menu');
+const resultEl = document.getElementById('result');
+const mapListEl = document.getElementById('mapList');
+const resTitle = document.getElementById('resTitle');
+const resScore = document.getElementById('resScore');
+
+let COLS = 11, ROWS = 7;
+let walls = [], buckets = [];
+let terrain = [];                // terrain[r][c]：0 空地 1 草叢 2 水面
+let itemSpawns = [];             // 道具刷新點 {id,c,r,x,y}
+let spawnCells = [];             // 玩家出生格（道具不會刷在它們附近）
+let pickups = [], projs = [], lasers = [], blasts = [];   // 場上道具 / 道具彈體 / 激光殘光 / 爆炸圈
+let itemTimer = 0;               // 距離下一次刷新道具的秒數
+let itemHudEls = [], itemHudCache = [];                    // 底部計分列的道具標籤
+let tanks = [], bullets = [], particles = [], rings = [], booms = [], scorches = [], feed = [], ghosts = [];
+let shake = 0;                   // 螢幕震動剩餘秒數
+let introTimer = 0;              // 開局顯示地圖名稱的倒數（期間不更新世界）
+let roundOver = null;            // {winner, timer}
+let scores = [0, 0, 0];
+let state = 'menu';              // menu | playing | paused | over
+let nPlayers = 2, selMap = 0, mapName = '';
+
+const keys = Object.create(null);
+const mouse = { x: 0, y: 0, down: false, active: false };
+
+/* =====================================================================
+ *  音效（WebAudio，無外部檔案）
+ * ===================================================================== */
+let audioCtx = null, muted = false, lastBounceSfx = 0;
+
+function ensureAudio() {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) { try { audioCtx = new AC(); } catch (e) { audioCtx = null; } }
+  }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+}
+function tone(freq, dur, type, vol, endFreq) {
+  if (!audioCtx || muted) return;
+  const t0 = audioCtx.currentTime;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t0);
+  if (endFreq) o.frequency.exponentialRampToValueAtTime(endFreq, t0 + dur);
+  g.gain.setValueAtTime(vol, t0);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g); g.connect(audioCtx.destination);
+  o.start(t0); o.stop(t0 + dur + 0.03);
+}
+function noiseBurst(dur, vol, cutoff) {
+  if (!audioCtx || muted) return;
+  const len = Math.floor(audioCtx.sampleRate * dur);
+  const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = audioCtx.createBufferSource(); src.buffer = buf;
+  const f = audioCtx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = cutoff;
+  const g = audioCtx.createGain(); g.gain.value = vol;
+  src.connect(f); f.connect(g); g.connect(audioCtx.destination);
+  src.start();
+}
+const sfx = {
+  shoot(charge) { tone(260 + charge * 220, 0.13, 'square', 0.05, 90); },
+  bounce() {
+    const now = performance.now();
+    if (now - lastBounceSfx < 45) return;
+    lastBounceSfx = now;
+    tone(900, 0.06, 'triangle', 0.07, 1500);
+  },
+  brick() { noiseBurst(0.16, 0.14, 1400); },
+  boom() { noiseBurst(0.7, 0.32, 900); tone(130, 0.45, 'sawtooth', 0.12, 40); },
+  win() { [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => tone(f, 0.18, 'triangle', 0.09), i * 110)); }
+};
+
+/* =====================================================================
+ *  工具函式與碰撞（牆是細長矩形，圓與矩形碰撞）
+ * ===================================================================== */
+function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+function rand(a, b) { return a + Math.random() * (b - a); }
+function normAngle(a) {
+  while (a > Math.PI) a -= TAU;
+  while (a < -Math.PI) a += TAU;
+  return a;
+}
+// 圓與牆壁碰撞：回傳第一個重疊的牆，否則 null
+function hitSolid(x, y, rad) {
+  const c0 = clamp(Math.floor((x - rad) / S), 0, COLS - 1), c1 = clamp(Math.floor((x + rad) / S), 0, COLS - 1);
+  const r0 = clamp(Math.floor((y - rad) / S), 0, ROWS - 1), r1 = clamp(Math.floor((y + rad) / S), 0, ROWS - 1);
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      const list = buckets[r * COLS + c];
+      for (let i = 0; i < list.length; i++) {
+        const w = list[i];
+        if (!w.alive) continue;
+        const px = clamp(x, w.x, w.x + w.w), py = clamp(y, w.y, w.y + w.h);
+        const dx = x - px, dy = y - py;
+        if (dx * dx + dy * dy < rad * rad) return w;
+      }
+    }
+  }
+  return null;
+}
+// 圓與水面碰撞（水面整格為矩形）：坦克不能進水，砲彈不呼叫這個函式所以可以穿過
+function hitWater(x, y, rad) {
+  const c0 = clamp(Math.floor((x - rad) / S), 0, COLS - 1), c1 = clamp(Math.floor((x + rad) / S), 0, COLS - 1);
+  const r0 = clamp(Math.floor((y - rad) / S), 0, ROWS - 1), r1 = clamp(Math.floor((y + rad) / S), 0, ROWS - 1);
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      if (terrain[r][c] !== TERR_WATER) continue;
+      const px = clamp(x, c * S, c * S + S), py = clamp(y, r * S, r * S + S);
+      const dx = x - px, dy = y - py;
+      if (dx * dx + dy * dy < rad * rad) return true;
+    }
+  }
+  return false;
+}
+function inGrass(x, y) {
+  const c = Math.floor(x / S), r = Math.floor(y / S);
+  return r >= 0 && c >= 0 && r < ROWS && c < COLS && terrain[r][c] === TERR_GRASS;
+}
+
+/* =====================================================================
+ *  地圖載入
+ * ===================================================================== */
+function loadMap(data) {
+  COLS = data.cols; ROWS = data.rows;
+  terrain = data.terrain || parseTerrain(null, COLS, ROWS);
+  itemSpawns = (data.items || []).map(([c, r], i) => ({ id: i, c, r, x: (c + 0.5) * S, y: (r + 0.5) * S }));
+  spawnCells = (data.spawns || []).slice();
+  walls = []; buckets = Array.from({ length: COLS * ROWS }, () => []);
+  const half = WALL / 2;
+  const add = w => {
+    w.alive = true;
+    w.hp = w.maxHp = w.type === 2 ? CONFIG.brick.hp : 0;
+    walls.push(w);
+    const c0 = clamp(Math.floor(w.x / S), 0, COLS - 1), c1 = clamp(Math.floor((w.x + w.w) / S), 0, COLS - 1);
+    const r0 = clamp(Math.floor(w.y / S), 0, ROWS - 1), r1 = clamp(Math.floor((w.y + w.h) / S), 0, ROWS - 1);
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) buckets[r * COLS + c].push(w);
+  };
+  for (let y = 0; y <= ROWS; y++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = data.H[y][c];
+      if (t) add({ type: t, horiz: true, x: c * S - half, y: y * S - half, w: S + WALL, h: WALL, ax: c * S, ay: y * S, bx: (c + 1) * S, by: y * S });
+    }
+  }
+  for (let x = 0; x <= COLS; x++) {
+    for (let r = 0; r < ROWS; r++) {
+      const t = data.V[x][r];
+      if (t) add({ type: t, horiz: false, x: x * S - half, y: r * S - half, w: WALL, h: S + WALL, ax: x * S, ay: r * S, bx: x * S, by: (r + 1) * S });
+    }
+  }
+  canvas.width = COLS * S + PAD * 2;
+  canvas.height = ROWS * S + PAD * 2;
+  fit();
+}
+
+function fit() {
+  const availW = Math.max(300, window.innerWidth - 28);
+  const availH = Math.max(240, window.innerHeight - 150);
+  const k = Math.min(availW / canvas.width, availH / canvas.height, 1.25);
+  const w = Math.floor(canvas.width * k), h = Math.floor(canvas.height * k);
+  canvas.style.width = w + 'px';
+  canvas.style.height = h + 'px';
+  stageEl.style.width = w + 'px';
+}
+window.addEventListener('resize', fit);
+
+/* =====================================================================
+ *  特效
+ * ===================================================================== */
+function spawnParticles(x, y, n, colors, smin, smax, lmin, lmax, size, drag, extra) {
+  if (particles.length > 1200) return;
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * TAU, s = rand(smin, smax), life = rand(lmin, lmax);
+    const p = {
+      x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+      life, max: life, size: size * rand(0.6, 1.3),
+      color: colors[Math.floor(Math.random() * colors.length)], drag
+    };
+    if (extra) Object.assign(p, extra);
+    particles.push(p);
+  }
+}
+// 鋼牆反彈火花：橘黃色短線，朝四周飛散
+function sparkFx(x, y, n) {
+  spawnParticles(x, y, n, ['#ffb000', '#ff7a00', '#ffe27a', '#ffffff'], 90, 260, 0.1, 0.26, 2, 5, { spark: true });
+}
+// 磚牆碎片：會旋轉的棕色小方塊
+function debrisFx(x, y, n) {
+  const i0 = particles.length;
+  spawnParticles(x, y, n, ['#b96a35', '#7a3f1d', '#d99a63', '#c0713c'], 50, 220, 0.5, 1.0, 5, 3, { debris: true });
+  for (let i = i0; i < particles.length; i++) { particles[i].rot = rand(0, TAU); particles[i].vr = rand(-12, 12); }
+}
+function bounceFx(x, y, b) {
+  sparkFx(x, y, CONFIG.fx.sparkCount);
+  rings.push({ x, y, t: 0, dur: 0.22, color: '#ff9a1f' });
+  // 反彈殘影：把砲彈剛飛過的軌跡留在原地淡出
+  if (b) ghosts.push({ pts: b.trail.slice(-6).concat([{ x, y }]), t: 0, dur: CONFIG.fx.ghostTime });
+  sfx.bounce();
+}
+function explodeTank(t) {
+  const p = PLAYERS[t.id];
+  spawnParticles(t.x, t.y, 40, [p.color, p.dark, p.light, '#ff9a1f', '#e63b1f'], 60, 300, 0.4, 1.0, 5, 2.2);
+  spawnParticles(t.x, t.y, 14, ['#333', '#555', '#777'], 15, 100, 0.8, 1.6, 7, 1.2);
+  booms.push({ x: t.x, y: t.y, t: 0, dur: 0.5, r: 52 });
+  rings.push({ x: t.x, y: t.y, t: 0, dur: 0.5, color: '#e8672a', big: true });
+  scorches.push({ x: t.x, y: t.y, r: rand(16, 22) });
+  shake = CONFIG.fx.shakeTime;
+  sfx.boom();
+}
+function addFeed(text, color) { feed.push({ text, color, life: 3.2 }); if (feed.length > 4) feed.shift(); }
+
+/* =====================================================================
+ *  坦克
+ * ===================================================================== */
+function tankBlocked(t, nx, ny) {
+  for (const o of tanks) {
+    if (o === t || !o.alive) continue;
+    const dNew = Math.hypot(nx - o.x, ny - o.y);
+    if (dNew < CONFIG.tank.radius * 2 && dNew < Math.hypot(t.x - o.x, t.y - o.y)) return true;
+  }
+  return false;
+}
+// 坦克不能進入：牆壁、水面、其他坦克（分軸移動，所以貼牆時會順著牆滑）
+function tankCannotEnter(t, x, y) {
+  return !!hitSolid(x, y, CONFIG.tank.radius) || hitWater(x, y, CONFIG.tank.radius) || tankBlocked(t, x, y);
+}
+function moveTank(t, dx, dy) {
+  const nx = t.x + dx;
+  if (!tankCannotEnter(t, nx, t.y)) t.x = nx;
+  const ny = t.y + dy;
+  if (!tankCannotEnter(t, t.x, ny)) t.y = ny;
+}
+
+function updateTank(t, dt) {
+  if (!t.alive) return;
+  if (t.missile) {                                   // 正在遙控導彈：坦克原地不動、不能開火
+    t.cooldown = Math.max(0, t.cooldown - dt); t.charging = false; t.charge = 0;
+    return;
+  }
+  const p = PLAYERS[t.id];
+  let move = 0;
+
+  if (p.mouse) {
+    // 滑鼠控制：車頭轉向游標，距離夠遠才前進
+    if (mouse.active) {
+      const dx = mouse.x - t.x, dy = mouse.y - t.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 6) {
+        const diff = normAngle(Math.atan2(dy, dx) - t.angle);
+        const maxTurn = CONFIG.tank.turnSpeed * CONFIG.tank.mouseTurnMul * dt;
+        t.angle += clamp(diff, -maxTurn, maxTurn);
+        if (dist > 30) move = Math.max(0, Math.cos(diff));
+      }
+    }
+  } else {
+    let turn = 0;
+    if (keys[p.keys.left]) turn -= 1;
+    if (keys[p.keys.right]) turn += 1;
+    if (keys[p.keys.up]) move += 1;
+    if (keys[p.keys.down]) move -= 1;
+    t.angle += turn * CONFIG.tank.turnSpeed * dt;   // 原地轉向：不需要前進也能轉
+    t.tread += turn * 40 * dt;
+  }
+
+  if (move !== 0) {
+    const fwd = CONFIG.tank.fwdSpeed;
+    const step = move * (move > 0 ? fwd : fwd * CONFIG.tank.backRatio) * dt;
+    moveTank(t, Math.cos(t.angle) * step, Math.sin(t.angle) * step);
+    t.tread += step;
+  }
+
+  // 發射：按住蓄力、放開發射
+  const fireDown = p.mouse ? mouse.down : !!keys[p.keys.fire];
+  t.cooldown = Math.max(0, t.cooldown - dt);
+  if (updateGatling(t, dt, fireDown)) return;        // 加特林生效中：接管開火（不蓄力、無視冷卻）
+  if (fireDown) {
+    if (!t.charging) {
+      if (t.cooldown <= 0 && t.bullets < CONFIG.bullet.maxPerTank) { t.charging = true; t.charge = 0; }
+    } else {
+      t.charge = Math.min(1, t.charge + dt / CONFIG.bullet.chargeTime);
+    }
+  } else if (t.charging) {
+    const cd = fireItemShot(t);                      // 手上有 B/R/L 就發射道具，回傳冷卻；否則 null
+    if (cd === null) { fireBullet(t, t.charge); t.cooldown = CONFIG.bullet.cooldown; }
+    else t.cooldown = cd;
+    t.charging = false; t.charge = 0;
+  }
+}
+
+// charge 0~1：初速 = baseSpeed × (speedMinMul ~ speedMaxMul 之間線性變化)
+function bulletSpeedFor(charge) {
+  const B = CONFIG.bullet;
+  return B.baseSpeed * (B.speedMinMul + (B.speedMaxMul - B.speedMinMul) * clamp(charge, 0, 1));
+}
+function fireBullet(t, charge) {
+  if (t.bullets >= CONFIG.bullet.maxPerTank) return;
+  const speed = bulletSpeedFor(charge);
+  const dx = Math.cos(t.angle), dy = Math.sin(t.angle);
+  const R = CONFIG.bullet.radius;
+  const m = muzzlePoint(t, R);                       // 砲口卡牆或隔著牆：從車身中心出發
+  const sx = m.x, sy = m.y;
+  bullets.push({
+    x: sx, y: sy, vx: dx * speed, vy: dy * speed, r: R,
+    owner: t.id, age: 0, trail: [], dead: false, bounces: 0
+  });
+  t.bullets++;
+  spawnParticles(sx, sy, 4, ['#777', '#aaa', '#444'], 30, 110, 0.08, 0.2, 2.5, 5);
+  sfx.shoot(charge);
+}
+
+// weapon：道具武器名稱（加特林／碎片／導彈／激光），省略時沿用「砲彈」的文字
+function killTank(t, b, weapon) {
+  t.alive = false; t.charging = false; t.item = null; t.missile = null;
+  explodeTank(t);
+  const victim = PLAYERS[t.id];
+  if (b.owner === t.id) addFeed(`${victim.name}坦克 被自己的${weapon || '砲彈'}擊中！`, victim.dark);
+  else if (weapon) addFeed(`${PLAYERS[b.owner].name}坦克 用${weapon}擊毀了 ${victim.name}坦克`, PLAYERS[b.owner].dark);
+  else addFeed(`${PLAYERS[b.owner].name}坦克 擊毀了 ${victim.name}坦克`, PLAYERS[b.owner].dark);
+  updateHud();
+}
+
+/* =====================================================================
+ *  砲彈
+ * ===================================================================== */
+// 砲彈碰到磚牆：磚牆耐久 -1，歸零就破壞；碎片從撞擊點噴出
+function breakBrick(w, hx, hy) {
+  w.hp--;
+  if (w.hp <= 0) {
+    w.alive = false;
+    debrisFx(w.x + w.w / 2, w.y + w.h / 2, CONFIG.fx.debrisCount);
+  }
+  debrisFx(hx, hy, 6);
+  sfx.brick();
+}
+// 防卡牆：若砲彈圓心已經壓進牆內（出生在牆邊等極端情況），沿最近方向推出牆外
+function unstickBullet(b) {
+  for (let k = 0; k < 4; k++) {
+    const w = hitSolid(b.x, b.y, b.r);
+    if (!w) return;
+    const px = clamp(b.x, w.x, w.x + w.w), py = clamp(b.y, w.y, w.y + w.h);
+    let dx = b.x - px, dy = b.y - py;
+    let d = Math.hypot(dx, dy);
+    if (d < 1e-6) {                                   // 圓心在牆內：推向最近的一邊
+      const l = b.x - w.x, r = w.x + w.w - b.x, t = b.y - w.y, bt = w.y + w.h - b.y;
+      const m = Math.min(l, r, t, bt);
+      if (m === l) b.x = w.x - b.r - 0.1;
+      else if (m === r) b.x = w.x + w.w + b.r + 0.1;
+      else if (m === t) b.y = w.y - b.r - 0.1;
+      else b.y = w.y + w.h + b.r + 0.1;
+    } else {
+      b.x = px + dx / d * (b.r + 0.1); b.y = py + dy / d * (b.r + 0.1);
+    }
+  }
+}
+
+function stepBullet(b, dt) {
+  const sp = Math.hypot(b.vx, b.vy);
+  const n = Math.max(1, Math.ceil(sp * dt / 2));     // 每個子步位移約 2px，避免穿牆
+  const h = dt / n;
+  for (let i = 0; i < n && !b.dead; i++) {
+    const nx = b.x + b.vx * h, ny = b.y + b.vy * h;
+    const hx = hitSolid(nx, b.y, b.r);
+    const hy = hitSolid(b.x, ny, b.r);
+    let bx = false, by = false, wall = null;
+
+    if (!hx && !hy) {
+      const hd = hitSolid(nx, ny, b.r);                // 斜撞牆角
+      if (!hd) { b.x = nx; b.y = ny; }
+      else { bx = by = true; wall = hd; }
+    } else {
+      if (hx) bx = true;
+      if (hy) by = true;
+      if (!hx) b.x = nx;
+      if (!hy) b.y = ny;
+      wall = hx || hy;
+      if (hx && hx.type === 2) wall = hx;              // 同時撞到磚牆，優先處理磚牆
+      else if (hy && hy.type === 2) wall = hy;
+    }
+
+    if (wall) {
+      if (wall.type === 2) {                           // 可摧毀磚牆：砲彈消失、磚牆破壞
+        breakBrick(wall, b.x, b.y);
+        b.dead = true;
+        return;
+      }
+      // 鋼牆：超過最大反彈次數就消失（仍有火花）
+      if (b.bounces >= CONFIG.bullet.maxBounces) {
+        sparkFx(b.x, b.y, CONFIG.fx.sparkCount);
+        sfx.bounce();
+        b.dead = true;
+        return;
+      }
+      // 鏡面反射：撞到垂直牆（擋住 x 方向）反轉 vx；水平牆反轉 vy；牆角兩者同時反轉
+      if (bx) b.vx = -b.vx;
+      if (by) b.vy = -b.vy;
+      b.vx *= CONFIG.bullet.bounceKeep;                // 每次反彈損失一點速度
+      b.vy *= CONFIG.bullet.bounceKeep;
+      b.bounces++;
+      unstickBullet(b);
+      b.trail.push({ x: b.x, y: b.y });
+      bounceFx(b.x, b.y, b);
+    }
+
+    // 命中坦克（包含發射者本人）
+    if (!roundOver) {
+      for (const t of tanks) {
+        if (!t.alive) continue;
+        if (b.owner === t.id && b.age < CONFIG.bullet.selfImmune) continue;
+        if (Math.hypot(b.x - t.x, b.y - t.y) < CONFIG.tank.hitRadius + b.r) {
+          killTank(t, b);
+          b.dead = true;
+          return;
+        }
+      }
+    }
+  }
+}
+
+function updateBullets(dt) {
+  for (const b of bullets) {
+    b.age += dt;
+    if (b.age > CONFIG.bullet.life) {                 // 壽命到：消失
+      b.dead = true;
+      spawnParticles(b.x, b.y, 4, ['#777', '#999'], 20, 70, 0.2, 0.4, 2.5, 4);
+      continue;
+    }
+    stepBullet(b, dt);
+    if (!b.dead) {
+      b.trail.push({ x: b.x, y: b.y });
+      if (b.trail.length > CONFIG.bullet.trailLen) b.trail.shift();
+    }
+  }
+  bullets = bullets.filter(b => {
+    if (b.dead) {
+      const o = tanks[b.owner];
+      if (o) o.bullets = Math.max(0, o.bullets - 1);
+      return false;
+    }
+    return true;
+  });
+}
+
+/* =====================================================================
+ *  道具系統（Tank Trouble 3 風格）：G 加特林　B 破片炸彈　R 遙控導彈　L 激光
+ *  所有道具彈體都放在 projs，由這一區的函式處理；既有的 bullets / stepBullet 完全沒動
+ * ===================================================================== */
+const ITEM_KEYS = ['G', 'B', 'R', 'L'];
+function itemCfg(type) {
+  const I = CONFIG.items;
+  return type === 'G' ? I.gatling : type === 'B' ? I.bomb : type === 'R' ? I.missile : I.laser;
+}
+
+Object.assign(sfx, {
+  pickup() { tone(520, 0.09, 'triangle', 0.08, 880); setTimeout(() => tone(880, 0.1, 'triangle', 0.07), 70); },
+  gatling() { tone(420, 0.04, 'square', 0.03, 260); },
+  bomb() { noiseBurst(0.35, 0.22, 1200); tone(180, 0.25, 'sawtooth', 0.09, 60); },
+  missile() { tone(180, 0.35, 'sawtooth', 0.05, 420); },
+  laser() { tone(1400, 0.22, 'sawtooth', 0.07, 200); noiseBurst(0.1, 0.08, 4000); }
+});
+
+/* ---------- 幾何：射線對牆（激光、瞄準線、爆炸視線共用） ---------- */
+// 從 (x,y) 朝單位向量 (dx,dy) 發射長度 maxLen 的射線，回傳穿過的牆，依距離排序
+// 每筆 {w: 牆, t: 進入距離, axis: 0 撞到垂直面（反射 dx）/ 1 撞到水平面（反射 dy）}
+function rayWalls(x, y, dx, dy, maxLen) {
+  const hits = [];
+  for (const w of walls) {
+    if (!w.alive) continue;
+    let t0 = 0, t1 = maxLen, axis = 0;
+    if (Math.abs(dx) < 1e-9) {
+      if (x < w.x || x > w.x + w.w) continue;
+    } else {
+      let a = (w.x - x) / dx, b = (w.x + w.w - x) / dx;
+      if (a > b) { const s = a; a = b; b = s; }
+      if (a > t0) { t0 = a; axis = 0; }
+      if (b < t1) t1 = b;
+      if (t0 > t1) continue;
+    }
+    if (Math.abs(dy) < 1e-9) {
+      if (y < w.y || y > w.y + w.h) continue;
+    } else {
+      let a = (w.y - y) / dy, b = (w.y + w.h - y) / dy;
+      if (a > b) { const s = a; a = b; b = s; }
+      if (a > t0) { t0 = a; axis = 1; }
+      if (b < t1) t1 = b;
+      if (t0 > t1) continue;
+    }
+    if (t0 > 1e-6) hits.push({ w, t: t0, axis });
+  }
+  hits.sort((p, q) => p.t - q.t);
+  return hits;
+}
+// 兩點之間有沒有任何牆擋住
+function losClear(x1, y1, x2, y2) {
+  const d = Math.hypot(x2 - x1, y2 - y1);
+  if (d < 1e-6) return true;
+  return rayWalls(x1, y1, (x2 - x1) / d, (y2 - y1) / d, d).length === 0;
+}
+// 砲口位置：砲口落在牆內，或車身中心到砲口之間隔著牆（貼牆直射）→ 從車身中心出發
+function muzzlePoint(t, r) {
+  const dx = Math.cos(t.angle), dy = Math.sin(t.angle), L = CONFIG.tank.muzzle;
+  const x = t.x + dx * L, y = t.y + dy * L;
+  if (hitSolid(x, y, r) || rayWalls(t.x, t.y, dx, dy, L + r).length) return { x: t.x, y: t.y };
+  return { x, y };
+}
+
+/* ---------- 刷新與拾取 ---------- */
+function scheduleNextItem() { itemTimer = rand(CONFIG.items.spawnMin, CONFIG.items.spawnMax); }
+
+// 在刷新點中挑一個合格的位置放道具；成功回傳 true
+function trySpawnPickup() {
+  const I = CONFIG.items;
+  const taken = new Set(pickups.map(p => p.spot));
+  const cand = itemSpawns.filter(s => {
+    if (taken.has(s.id)) return false;
+    if (hitSolid(s.x, s.y, I.size / 2 + 2) || hitWater(s.x, s.y, I.size / 2)) return false;   // 避開牆體與水面
+    for (const [c, r] of spawnCells) {                                                          // 避開出生點（含相鄰一格）
+      if (Math.max(Math.abs(c - s.c), Math.abs(r - s.r)) <= 1) return false;
+    }
+    for (const t of tanks) if (t.alive && Math.hypot(t.x - s.x, t.y - s.y) < I.minDistTank) return false;
+    return true;
+  });
+  if (!cand.length) return false;
+  const s = cand[Math.floor(Math.random() * cand.length)];
+  const fresh = ITEM_KEYS.filter(k => !pickups.some(p => p.type === k));   // 盡量不要和場上已有的同種
+  const pool = fresh.length ? fresh : ITEM_KEYS;
+  const type = pool[Math.floor(Math.random() * pool.length)];
+  pickups.push({ spot: s.id, type, x: s.x, y: s.y, age: 0 });
+  rings.push({ x: s.x, y: s.y, t: 0, dur: 0.4, color: itemCfg(type).color, big: true });
+  return true;
+}
+
+function giveItem(t, type) {
+  const c = itemCfg(type);
+  // 加特林用 time 倒數；其餘道具不倒數，用 ammo 計次
+  t.item = { type, time: type === 'G' ? c.time : 0, ammo: type === 'G' ? Infinity : c.ammo, gcd: 0 };
+  rings.push({ x: t.x, y: t.y, t: 0, dur: 0.45, color: c.color, big: true });
+  spawnParticles(t.x, t.y, 14, [c.color, '#ffffff'], 60, 180, 0.3, 0.6, 3, 3);
+  sfx.pickup();
+}
+function clearItem(t) {
+  if (!t.item) return;
+  spawnParticles(t.x, t.y, 6, [itemCfg(t.item.type).color, '#999'], 30, 90, 0.2, 0.4, 2.5, 4);
+  t.item = null;
+}
+
+function updatePickups(dt) {
+  const I = CONFIG.items;
+  if (!roundOver) {
+    itemTimer -= dt;
+    if (itemTimer <= 0) {
+      if (pickups.length < I.maxOnField) {
+        if (trySpawnPickup()) scheduleNextItem(); else itemTimer = 1;    // 暫時沒有合格位置：1 秒後再試
+      } else scheduleNextItem();                                         // 場上已滿：跳過這一輪
+    }
+  }
+  for (const p of pickups) {
+    p.age += dt;
+    if (roundOver) continue;
+    for (const t of tanks) {
+      if (!t.alive) continue;
+      if (Math.hypot(t.x - p.x, t.y - p.y) < I.pickupRadius) { giveItem(t, p.type); p.taken = true; break; }
+    }
+  }
+  pickups = pickups.filter(p => !p.taken);
+}
+
+function updateItems(dt) {
+  updatePickups(dt);
+  for (const t of tanks) {
+    if (!t.alive) { t.item = null; continue; }
+    if (t.item && t.item.type === 'G') {              // 只有加特林會倒數
+      t.item.time -= dt;
+      if (t.item.time <= 0) clearItem(t);
+    }
+  }
+  updateProjectiles(dt);
+  updateItemHud();
+}
+
+/* ---------- 開火 ---------- */
+// 放開發射鍵時呼叫：手上有 B/R/L 就發射並扣 1 發彈藥，回傳冷卻秒數；沒有道具（或是加特林）回傳 null
+function fireItemShot(t) {
+  const it = t.item;
+  if (!it || it.type === 'G') return null;
+  const c = itemCfg(it.type);
+  if (it.type === 'B') fireBomb(t);
+  else if (it.type === 'R') fireMissile(t);
+  else fireLaser(t);
+  if (--it.ammo <= 0) { clearItem(t); return CONFIG.bullet.cooldown; }   // 用完了：回到普通砲彈的冷卻
+  return c.cooldown;
+}
+
+// 加特林：按住連射，接管開火；沒有加特林回傳 false
+function updateGatling(t, dt, fireDown) {
+  const it = t.item;
+  if (!it || it.type !== 'G') return false;
+  t.charging = false; t.charge = 0;
+  it.gcd -= dt;
+  if (!fireDown && it.gcd < 0) it.gcd = 0;
+  for (let n = 0; fireDown && it.gcd <= 0 && n < 3; n++) { fireMini(t); it.gcd += CONFIG.items.gatling.interval; }
+  return true;
+}
+
+function fireMini(t) {
+  const c = CONFIG.items.gatling;
+  const m = muzzlePoint(t, c.radius);
+  projs.push({
+    kind: 'mini', x: m.x, y: m.y, vx: Math.cos(t.angle) * c.speed, vy: Math.sin(t.angle) * c.speed,
+    r: c.radius, owner: t.id, age: 0, life: c.life, dead: false
+  });
+  sfx.gatling();
+}
+function fireBomb(t) {
+  const c = CONFIG.items.bomb;
+  const m = muzzlePoint(t, 5);
+  projs.push({
+    kind: 'bomb', x: m.x, y: m.y, vx: Math.cos(t.angle) * c.speed, vy: Math.sin(t.angle) * c.speed,
+    r: 5, owner: t.id, age: 0, dead: false
+  });
+  sfx.shoot(0.3);
+}
+function fireMissile(t) {
+  const c = CONFIG.items.missile;
+  const m = muzzlePoint(t, c.radius);
+  const p = { kind: 'missile', x: m.x, y: m.y, angle: t.angle, speed: c.speed, vx: 0, vy: 0, r: c.radius, owner: t.id, age: 0, dead: false };
+  p.vx = Math.cos(p.angle) * p.speed; p.vy = Math.sin(p.angle) * p.speed;
+  projs.push(p);
+  t.missile = p;                                      // 坦克進入「遙控中」：原地不動
+  sfx.missile();
+}
+
+/* ---------- 激光：直線光束，鋼牆反射、磚牆穿透並摧毀、有總長度上限 ---------- */
+function laserBreak(w, x, y) { w.hp = 1; breakBrick(w, x, y); }   // 激光一擊必碎磚牆（不管磚牆耐久設多少）
+
+// dry = true：只算軌跡（瞄準線用），不破壞磚牆也不殺人
+function traceLaser(t, dry) {
+  const c = CONFIG.items.laser;
+  const m = muzzlePoint(t, 1);
+  let x = m.x, y = m.y, dx = Math.cos(t.angle), dy = Math.sin(t.angle);
+  let left = c.maxLength, hitTank = null;
+  const pts = [{ x, y }];
+  const R = CONFIG.tank.hitRadius + c.width / 2;
+  for (let seg = 0; seg <= c.maxBounces && left > 0; seg++) {
+    const hits = rayWalls(x, y, dx, dy, left);
+    let steel = null;
+    for (const h of hits) if (h.w.type === 1) { steel = h; break; }
+    let endT = steel ? steel.t : left;
+    // 光束在這一段打到的第一輛坦克（第一段不會打到自己；反射之後連自己也會打到）
+    let tk = null;
+    for (const o of tanks) {
+      if (!o.alive || (seg === 0 && o === t)) continue;
+      const ex = o.x - x, ey = o.y - y, proj = ex * dx + ey * dy;
+      if (proj < 0) continue;
+      const d2 = ex * ex + ey * ey - proj * proj;
+      if (d2 >= R * R) continue;
+      const tt = Math.max(0, proj - Math.sqrt(R * R - d2));
+      if (tt < endT) { endT = tt; tk = o; }
+    }
+    if (!dry) {                                       // 光束終點之前的磚牆全部摧毀
+      for (const h of hits) { if (h.t >= endT) break; if (h.w.type === 2) laserBreak(h.w, x + dx * h.t, y + dy * h.t); }
+    }
+    const ex2 = x + dx * endT, ey2 = y + dy * endT;
+    pts.push({ x: ex2, y: ey2 });
+    left -= endT;
+    if (tk) { hitTank = tk; break; }                  // 打到坦克：光束停在這裡
+    if (!steel || seg === c.maxBounces) break;        // 長度用完，或第 4 次撞鋼牆：停止
+    if (!dry) { sparkFx(ex2, ey2, 6); sfx.bounce(); }
+    if (steel.axis === 0) dx = -dx; else dy = -dy;    // 鏡面反射
+    x = ex2 + dx * 0.6; y = ey2 + dy * 0.6;           // 離開牆面一點點，避免重複撞同一面牆
+  }
+  return { pts, hitTank };
+}
+function fireLaser(t) {
+  const c = CONFIG.items.laser;
+  const r = traceLaser(t, false);
+  lasers.push({ pts: r.pts, t: 0, dur: c.fade, color: c.color });
+  const end = r.pts[r.pts.length - 1];
+  sparkFx(end.x, end.y, 8);
+  if (r.hitTank && !roundOver) killTank(r.hitTank, { owner: t.id }, '激光');
+  sfx.laser();
+}
+
+/* ---------- 道具彈體（加特林子彈／炸彈／碎片／導彈） ---------- */
+function projHitTank(p) {
+  if (roundOver) return null;
+  for (const t of tanks) {
+    if (!t.alive) continue;
+    // 加特林、導彈出膛的前 0.1 秒不傷發射者（避免砲口自殺）；碎片沒有免疫，連發射者也會打到
+    if (p.kind !== 'frag' && p.owner === t.id && p.age < CONFIG.bullet.selfImmune) continue;
+    if (Math.hypot(p.x - t.x, p.y - t.y) < CONFIG.tank.hitRadius + p.r) return t;
+  }
+  return null;
+}
+// 子步前進（每步約 2px）。撞牆回傳 {wall}，撞坦克回傳 {tank}，都沒有回傳 null；炸彈不會被坦克攔下
+function moveProj(p, dt) {
+  const n = Math.max(1, Math.ceil(Math.hypot(p.vx, p.vy) * dt / 2));
+  const h = dt / n;
+  for (let i = 0; i < n; i++) {
+    const nx = p.x + p.vx * h, ny = p.y + p.vy * h;
+    const w = hitSolid(nx, ny, p.r);
+    if (w) return { wall: w };
+    p.x = nx; p.y = ny;
+    if (p.kind !== 'bomb') { const t = projHitTank(p); if (t) return { tank: t }; }
+  }
+  return null;
+}
+
+function steerMissile(p, dt) {
+  const c = CONFIG.items.missile, o = tanks[p.owner];
+  if (o && o.alive) {
+    const pl = PLAYERS[p.owner];
+    if (pl.mouse) {                                   // 滑鼠玩家：導彈轉向游標，速度固定
+      if (mouse.active) {
+        const diff = normAngle(Math.atan2(mouse.y - p.y, mouse.x - p.x) - p.angle);
+        const m = c.turnSpeed * dt;
+        p.angle += clamp(diff, -m, m);
+      }
+    } else {                                          // 鍵盤玩家：左右轉向、上下調速
+      let turn = 0, acc = 0;
+      if (keys[pl.keys.left]) turn -= 1;
+      if (keys[pl.keys.right]) turn += 1;
+      if (keys[pl.keys.up]) acc += 1;
+      if (keys[pl.keys.down]) acc -= 1;
+      p.angle += turn * c.turnSpeed * dt;
+      p.speed = clamp(p.speed + acc * c.accel * dt, c.minSpeed, c.maxSpeed);
+    }
+  }
+  p.vx = Math.cos(p.angle) * p.speed; p.vy = Math.sin(p.angle) * p.speed;
+}
+
+function explodeBomb(p) {
+  const c = CONFIG.items.bomb;
+  p.dead = true;
+  blasts.push({ x: p.x, y: p.y, r: c.blastRadius, t: 0, dur: 0.4, color: c.color });
+  spawnParticles(p.x, p.y, 18, [c.color, '#ff9a1f', '#ffe27a'], 80, 260, 0.25, 0.6, 4, 3);
+  for (let k = 0; k < c.fragCount; k++) {             // 向 8 個方向各射出一片碎片
+    const a = k * TAU / c.fragCount;
+    projs.push({
+      kind: 'frag', x: p.x, y: p.y, vx: Math.cos(a) * c.fragSpeed, vy: Math.sin(a) * c.fragSpeed,
+      r: c.fragRadius, owner: p.owner, age: 0, life: c.fragLife, dead: false
+    });
+  }
+  shake = Math.max(shake, CONFIG.fx.shakeTime * 0.5);
+  sfx.bomb();
+}
+// 爆炸範圍內、中間沒有牆擋住的坦克全部擊毀（含發射者）
+function blastDamage(x, y, r, owner, weapon) {
+  if (roundOver) return;
+  for (const t of tanks) {
+    if (!t.alive) continue;
+    if (Math.hypot(t.x - x, t.y - y) < r && losClear(x, y, t.x, t.y)) killTank(t, { owner }, weapon);
+  }
+}
+function explodeMissile(p) {
+  const c = CONFIG.items.missile;
+  p.dead = true;
+  const o = tanks[p.owner];
+  if (o && o.missile === p) o.missile = null;        // 解除凍結
+  blasts.push({ x: p.x, y: p.y, r: c.blastRadius, t: 0, dur: 0.4, color: c.color });
+  spawnParticles(p.x, p.y, 18, [c.color, '#ff9a1f', '#ffe27a'], 80, 260, 0.25, 0.6, 4, 3);
+  shake = Math.max(shake, CONFIG.fx.shakeTime * 0.5);
+  sfx.bomb();
+  blastDamage(p.x, p.y, c.blastRadius, p.owner, '導彈');
+}
+
+function updateProjectiles(dt) {
+  const B = CONFIG.items.bomb, M = CONFIG.items.missile;
+  const n = projs.length;                             // 本幀新生的碎片下一幀才開始飛
+  for (let i = 0; i < n; i++) {
+    const p = projs[i];
+    if (p.dead) continue;
+    p.age += dt;
+    if (p.kind === 'missile') {
+      steerMissile(p, dt);
+      if (Math.random() < 0.6) spawnParticles(p.x - Math.cos(p.angle) * 8, p.y - Math.sin(p.angle) * 8, 1, ['#bbb', '#999', '#ffb000'], 8, 40, 0.2, 0.4, 3, 4);
+    }
+    const res = moveProj(p, dt);
+    if (res && res.wall && res.wall.type === 2 && p.kind !== 'frag') breakBrick(res.wall, p.x, p.y);   // 碎片不破磚
+    if (p.kind === 'mini') {
+      if (res && res.tank) { killTank(res.tank, p, '加特林'); p.dead = true; }
+      else if (res && res.wall) { sparkFx(p.x, p.y, 3); p.dead = true; }
+      else if (p.age > CONFIG.items.gatling.life) p.dead = true;
+    } else if (p.kind === 'bomb') {
+      if (res || p.age >= B.fuse) explodeBomb(p);
+    } else if (p.kind === 'frag') {
+      if (res && res.tank) { killTank(res.tank, p, '碎片'); p.dead = true; }
+      else if (res && res.wall) { sparkFx(p.x, p.y, 2); p.dead = true; }
+      else if (p.age >= p.life) p.dead = true;
+    } else if (p.kind === 'missile') {
+      if (res || p.age >= M.life) explodeMissile(p);
+    }
+  }
+  projs = projs.filter(p => !p.dead);
+}
+
+function updateItemFx(dt) {
+  for (const l of lasers) l.t += dt;
+  lasers = lasers.filter(l => l.t < l.dur);
+  for (const b of blasts) b.t += dt;
+  blasts = blasts.filter(b => b.t < b.dur);
+}
+
+/* ---------- HUD ---------- */
+function itemLabel(t) {
+  const it = t && t.alive ? t.item : null;
+  if (!it) return '';
+  const c = itemCfg(it.type);
+  return it.type === 'G' ? `G ${c.name} ${Math.max(0, it.time).toFixed(1)}s` : `${it.type} ${c.name} ×${it.ammo}`;
+}
+function updateItemHud() {
+  for (let i = 0; i < nPlayers; i++) {
+    const el = itemHudEls[i];
+    if (!el) continue;
+    const txt = itemLabel(tanks[i]);
+    if (itemHudCache[i] === txt) continue;            // 文字沒變就不碰 DOM
+    itemHudCache[i] = txt;
+    el.textContent = txt;
+    el.style.visibility = txt ? 'visible' : 'hidden';
+    el.style.background = txt ? itemCfg(tanks[i].item.type).color : '';
+  }
+}
+
+/* ---------- 繪製 ---------- */
+function drawPickups() {
+  const sz = CONFIG.items.size;
+  for (const p of pickups) {
+    const c = itemCfg(p.type).color;
+    const pop = Math.min(1, p.age / 0.25);            // 剛刷新時彈出
+    ctx.save();
+    ctx.translate(p.x, p.y + Math.sin(p.age * 4) * 2);
+    ctx.scale(pop, pop);
+    ctx.globalAlpha = 0.22 + 0.12 * Math.sin(p.age * 5);
+    ctx.fillStyle = c;
+    ctx.beginPath(); ctx.arc(0, 0, sz * 0.95, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = c; ctx.fillRect(-sz / 2, -sz / 2, sz, sz);
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.strokeRect(-sz / 2 + 1, -sz / 2 + 1, sz - 2, sz - 2);
+    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 15px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(p.type, 0, 1);
+    ctx.restore();
+  }
+}
+
+function drawProjectiles() {
+  const tm = performance.now();
+  ctx.lineCap = 'round';
+  for (const p of projs) {
+    if (p.kind === 'mini' || p.kind === 'frag') {
+      const c = p.kind === 'mini' ? CONFIG.items.gatling.color : CONFIG.items.bomb.color;
+      ctx.strokeStyle = c; ctx.lineWidth = p.r * 1.6;
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.022, p.y - p.vy * 0.022); ctx.stroke();
+      ctx.fillStyle = '#222';
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill();
+    } else if (p.kind === 'bomb') {
+      const hot = p.age > CONFIG.items.bomb.fuse * 0.6 && Math.floor(p.age * 14) % 2 === 0;   // 快爆時閃爍
+      ctx.fillStyle = hot ? '#ffffff' : '#2b2b2b';
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill();
+      ctx.strokeStyle = CONFIG.items.bomb.color; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 1, 0, TAU); ctx.stroke();
+    } else if (p.kind === 'missile') {
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.angle);
+      const f = 6 + (Math.floor(tm / 60) % 2) * 3;    // 尾焰閃動
+      ctx.fillStyle = '#ffb000';
+      ctx.beginPath(); ctx.moveTo(-6, -2.5); ctx.lineTo(-6 - f, 0); ctx.lineTo(-6, 2.5); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = CONFIG.items.missile.color;
+      ctx.beginPath(); ctx.moveTo(9, 0); ctx.lineTo(-6, -4.5); ctx.lineTo(-6, 4.5); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#3d2570'; ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.restore();
+    }
+  }
+}
+
+// 激光殘光：0.1 秒淡出的折線
+function drawLasers() {
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const l of lasers) {
+    const a = 1 - l.t / l.dur;
+    const path = () => { ctx.beginPath(); l.pts.forEach((p, i) => { if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); }); ctx.stroke(); };
+    ctx.globalAlpha = a * 0.55; ctx.strokeStyle = l.color; ctx.lineWidth = 9; path();
+    ctx.globalAlpha = a; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = CONFIG.items.laser.width * 0.7; path();
+  }
+  ctx.globalAlpha = 1;
+}
+// 激光預瞄準：按住發射鍵時顯示完整的反射軌跡（和實際射出的光束一致）
+function drawLaserAim() {
+  for (const t of tanks) {
+    if (!t.alive || !t.charging || !t.item || t.item.type !== 'L') continue;
+    const r = traceLaser(t, true);
+    ctx.save();
+    ctx.setLineDash([8, 6]); ctx.lineDashOffset = -performance.now() / 40;
+    ctx.strokeStyle = CONFIG.items.laser.color; ctx.globalAlpha = 0.7; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath(); r.pts.forEach((p, i) => { if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); }); ctx.stroke();
+    ctx.setLineDash([]);
+    const e = r.pts[r.pts.length - 1];
+    ctx.beginPath(); ctx.arc(e.x, e.y, 4, 0, TAU); ctx.stroke();
+    ctx.restore();
+  }
+}
+// 爆炸圈：直接畫出實際半徑（炸彈 60、導彈 50）
+function drawBlasts() {
+  for (const b of blasts) {
+    const pr = b.t / b.dur, rr = b.r * (0.3 + 0.7 * Math.min(1, pr * 2.5));
+    ctx.globalAlpha = (1 - pr) * 0.35; ctx.fillStyle = b.color;
+    ctx.beginPath(); ctx.arc(b.x, b.y, rr, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 1 - pr; ctx.strokeStyle = b.color; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(b.x, b.y, rr, 0, TAU); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+// 持有道具的坦克：光環＋頭上徽章（字母＋剩餘時間條／彈藥點）；遙控導彈時畫一條連線
+function drawTankItemFx(t) {
+  if (t.missile) {
+    ctx.save(); ctx.setLineDash([4, 5]); ctx.strokeStyle = CONFIG.items.missile.color; ctx.globalAlpha = 0.6; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.lineTo(t.missile.x, t.missile.y); ctx.stroke(); ctx.restore();
+  }
+  const it = t.item;
+  if (!it) return;
+  const c = itemCfg(it.type), pulse = 0.5 + 0.5 * Math.sin(performance.now() / 160);
+  ctx.save();
+  ctx.globalAlpha = 0.35 + 0.35 * pulse; ctx.strokeStyle = c.color; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.arc(t.x, t.y, 21 + pulse * 2, 0, TAU); ctx.stroke();
+  ctx.globalAlpha = 1;
+  const bx = t.x - 17, by = t.y - 46;
+  ctx.fillStyle = c.color; ctx.fillRect(bx, by, 14, 14);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(it.type, bx + 7, by + 8);
+  if (it.type === 'G') {
+    ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fillRect(bx + 17, by + 5, 20, 5);
+    ctx.fillStyle = c.color; ctx.fillRect(bx + 17, by + 5, 20 * Math.max(0, it.time) / c.time, 5);
+  } else {
+    ctx.fillStyle = c.color;
+    for (let k = 0; k < it.ammo; k++) { ctx.beginPath(); ctx.arc(bx + 21 + k * 8, by + 7, 3, 0, TAU); ctx.fill(); }
+  }
+  ctx.restore();
+}
+
+/* =====================================================================
+ *  回合流程
+ * ===================================================================== */
+function checkRound(dt) {
+  if (!roundOver) {
+    const alive = tanks.filter(t => t.alive);
+    if (alive.length <= 1) {
+      roundOver = { winner: alive.length ? alive[0].id : -1, timer: 1.6 };
+      if (alive.length) scores[alive[0].id]++;
+      updateHud();
+    }
+  } else {
+    roundOver.timer -= dt;
+    if (roundOver.timer <= 0 && state === 'playing') showResult();
+  }
+}
+
+function updateEffects(dt) {
+  for (const p of particles) {
+    p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    const d = Math.max(0, 1 - p.drag * dt);
+    p.vx *= d; p.vy *= d;
+    if (p.debris) p.rot += p.vr * dt;
+  }
+  particles = particles.filter(p => p.life > 0);
+  for (const g of ghosts) g.t += dt;
+  ghosts = ghosts.filter(g => g.t < g.dur);
+  for (const r of rings) r.t += dt;
+  rings = rings.filter(r => r.t < r.dur);
+  for (const b of booms) b.t += dt;
+  booms = booms.filter(b => b.t < b.dur);
+  for (const f of feed) f.life -= dt;
+  feed = feed.filter(f => f.life > 0);
+  shake = Math.max(0, shake - dt);                    // 震動只持續 CONFIG.fx.shakeTime 秒
+  updateItemFx(dt);
+}
+
+function updateWorld(dt) {
+  for (const t of tanks) updateTank(t, dt);
+  updateBullets(dt);
+  updateItems(dt);
+  checkRound(dt);
+  updateEffects(dt);
+}
+
+function newMatch() { scores = [0, 0, 0]; newRound(); }
+
+function newRound() {
+  ensureAudio();
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  const def = MAPS[selMap];
+  const data = makeMapData(def);
+  mapName = def.name;
+  loadMap(data);
+  tanks = [];
+  for (let i = 0; i < nPlayers; i++) {
+    const [c, r] = data.spawns[i];
+    tanks.push({
+      id: i, x: (c + 0.5) * S, y: (r + 0.5) * S, alive: true, charging: false, charge: 0,
+      cooldown: 0, bullets: 0, tread: 0, angle: Math.random() * TAU, item: null, missile: null
+    });
+  }
+  bullets = []; particles = []; rings = []; booms = []; scorches = []; feed = []; ghosts = [];
+  projs = []; pickups = []; lasers = []; blasts = []; itemTimer = CONFIG.items.firstSpawnDelay;
+  shake = 0; roundOver = null; mouse.down = false;
+  introTimer = CONFIG.ui.introTime;                  // 開局先顯示地圖名稱，期間不能動
+  menuEl.classList.add('hidden');
+  resultEl.classList.add('hidden');
+  state = 'playing';
+  canvas.style.cursor = nPlayers >= 3 ? 'crosshair' : 'default';
+  updateHud();
+}
+
+function toMenu() {
+  state = 'menu';
+  resultEl.classList.add('hidden');
+  menuEl.classList.remove('hidden');
+}
+
+function chipsHtml() {
+  let html = '';
+  for (let i = 0; i < nPlayers; i++) {
+    const p = PLAYERS[i];
+    html += `<span class="chip"><i style="background:${p.color}"></i>P${i + 1} ${p.name}<b>${scores[i]}</b></span>`;
+  }
+  return html;
+}
+
+function updateHud() {
+  mapNameEl.textContent = mapName ? '· ' + mapName : '';
+  scoresEl.innerHTML = '';
+  itemHudEls = []; itemHudCache = [];
+  for (let i = 0; i < nPlayers; i++) {
+    const box = document.createElement('div');
+    box.className = 'sc' + (tanks[i] && !tanks[i].alive ? ' dead' : '');
+    const cv = document.createElement('canvas');
+    cv.width = 160; cv.height = 96;                    // 2 倍解析度
+    const g = cv.getContext('2d');
+    g.translate(80, 52); g.rotate(-0.22); g.scale(3.1, 3.1);
+    paintTank(g, PLAYERS[i], 0);
+    const num = document.createElement('b');
+    num.textContent = scores[i];
+    const tag = document.createElement('span');        // 道具標籤（內容由 updateItemHud 每幀維護）
+    tag.className = 'it';
+    box.appendChild(cv); box.appendChild(num); box.appendChild(tag);
+    itemHudEls[i] = tag;
+    scoresEl.appendChild(box);
+  }
+  updateItemHud();
+}
+
+function showResult() {
+  state = 'over';
+  const w = roundOver.winner;
+  if (w >= 0) {
+    resTitle.textContent = `🏆 ${PLAYERS[w].name}坦克 獲勝！`;
+    resTitle.style.color = PLAYERS[w].color;
+    sfx.win();
+  } else {
+    resTitle.textContent = '💥 平手！同歸於盡';
+    resTitle.style.color = '#555';
+  }
+  resScore.innerHTML = chipsHtml();
+  resultEl.classList.remove('hidden');
+}
+
+/* =====================================================================
+ *  繪圖（原版風格：淺灰底、深灰細線牆、黑色小圓點砲彈）
+ * ===================================================================== */
+const COL_FLOOR = '#e8e8e9';
+const COL_WALL = '#3b3e44';
+
+// 水面：淺藍底 + 緩緩晃動的波紋（坦克不能進，砲彈可以穿過）
+function drawWater() {
+  const tm = performance.now() / 700;
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (terrain[r][c] !== TERR_WATER) continue;
+      const x = c * S, y = r * S;
+      ctx.fillStyle = '#a9d5ef'; ctx.fillRect(x, y, S, S);
+      ctx.strokeStyle = '#7db4d8'; ctx.lineWidth = 2; ctx.strokeRect(x + 1, y + 1, S - 2, S - 2);
+      ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+      for (let k = 0; k < 3; k++) {
+        const yy = y + S * (0.25 + k * 0.25);
+        ctx.beginPath();
+        for (let i = 0; i <= 8; i++) {
+          const xx = x + 12 + (S - 24) * i / 8;
+          const wy = yy + Math.sin(tm + i * 0.9 + k * 1.7 + c + r) * 2.2;
+          if (i === 0) ctx.moveTo(xx, wy); else ctx.lineTo(xx, wy);
+        }
+        ctx.stroke();
+      }
+    }
+  }
+}
+// 草叢：畫在坦克和砲彈「上面」，所以躲在裡面會被遮住；四周內縮一點，讓牆線仍然看得到
+function drawGrass() {
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (terrain[r][c] !== TERR_GRASS) continue;
+      const x = c * S + 4, y = r * S + 4, w = S - 8;
+      ctx.globalAlpha = CONFIG.terrain.grassAlpha;
+      ctx.fillStyle = '#6fb55c'; ctx.fillRect(x, y, w, w);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#4f9440'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (let i = 0; i < 14; i++) {                    // 用格座標當種子，草的位置固定不閃
+        const hx = ((c * 73 + r * 131 + i * 37) % 97) / 97, hy = ((c * 191 + r * 53 + i * 59) % 89) / 89;
+        const bx = x + 6 + hx * (w - 12), by = y + 10 + hy * (w - 16);
+        ctx.moveTo(bx, by); ctx.lineTo(bx - 2, by - 8);
+        ctx.moveTo(bx, by); ctx.lineTo(bx + 3, by - 7);
+      }
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(40,90,30,0.55)'; ctx.lineWidth = 1.5;
+      ctx.strokeRect(x + 0.5, y + 0.5, w - 1, w - 1);
+    }
+  }
+}
+// 除錯用：道具刷新點標記（預留資料，按 I 顯示）
+function drawItemMarkers() {
+  ctx.save();
+  ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(120,80,200,0.7)'; ctx.lineWidth = 2;
+  ctx.fillStyle = 'rgba(120,80,200,0.8)'; ctx.font = 'bold 16px sans-serif'; ctx.textAlign = 'center';
+  for (const s of itemSpawns) {
+    ctx.beginPath(); ctx.arc(s.x, s.y, 14, 0, TAU); ctx.stroke();
+    ctx.fillText('?', s.x, s.y + 6);
+  }
+  ctx.restore();
+}
+
+function drawMap() {
+  ctx.fillStyle = COL_FLOOR;
+  ctx.fillRect(0, 0, COLS * S, ROWS * S);
+  drawWater();
+  for (const s of scorches) {
+    ctx.fillStyle = 'rgba(0,0,0,0.13)';
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, TAU); ctx.fill();
+  }
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  // 實心牆
+  ctx.strokeStyle = COL_WALL; ctx.lineWidth = WALL;
+  ctx.beginPath();
+  for (const w of walls) {
+    if (!w.alive || w.type !== 1) continue;
+    ctx.moveTo(w.ax, w.ay); ctx.lineTo(w.bx, w.by);
+  }
+  ctx.stroke();
+  // 磚牆
+  for (const w of walls) {
+    if (!w.alive || w.type !== 2) continue;
+    const cracked = w.hp < w.maxHp;                    // 多耐久的磚牆被打過一次會顯示龜裂
+    ctx.lineCap = cracked ? 'butt' : 'round';
+    ctx.setLineDash(cracked ? [13, 7] : []);
+    ctx.strokeStyle = '#c0713c'; ctx.lineWidth = WALL;
+    ctx.beginPath(); ctx.moveTo(w.ax, w.ay); ctx.lineTo(w.bx, w.by); ctx.stroke();
+    ctx.setLineDash([9, 9]);
+    ctx.strokeStyle = 'rgba(80,35,10,0.55)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(w.ax, w.ay); ctx.lineTo(w.bx, w.by); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.lineCap = 'round';
+}
+
+// 在原點朝 +x 方向畫一輛坦克（遊戲內與計分列圖示共用）
+function paintTank(g, p, tread) {
+  g.lineJoin = 'round';
+  // 履帶
+  g.fillStyle = p.dark;
+  g.fillRect(-14, -12, 28, 6); g.fillRect(-14, 6, 28, 6);
+  g.fillStyle = 'rgba(255,255,255,0.30)';
+  const off = (((tread % 6) + 6) % 6);
+  for (let x = -14 + off; x < 14; x += 6) {
+    const w = Math.min(1.6, 14 - x);
+    g.fillRect(x, -12, w, 6); g.fillRect(x, 6, w, 6);
+  }
+  // 車身
+  g.fillStyle = p.color;
+  g.fillRect(-11, -7, 22, 14);
+  g.strokeStyle = p.dark; g.lineWidth = 1.6; g.strokeRect(-11, -7, 22, 14);
+  // 砲管
+  g.fillStyle = p.color;
+  g.fillRect(2, -2.6, 21, 5.2); g.strokeRect(2, -2.6, 21, 5.2);
+  g.fillStyle = p.dark; g.fillRect(19, -3.2, 4.2, 6.4);
+  // 砲塔
+  g.beginPath(); g.arc(0, 0, 7.2, 0, TAU);
+  g.fillStyle = p.color; g.fill(); g.stroke();
+  g.fillStyle = p.light; g.globalAlpha = 0.85;
+  g.beginPath(); g.arc(-1.8, -1.8, 2.6, 0, TAU); g.fill();
+  g.globalAlpha = 1;
+}
+
+function drawTank(t) {
+  const p = PLAYERS[t.id];
+  ctx.save();
+  ctx.translate(t.x, t.y);
+  ctx.rotate(t.angle);
+  paintTank(ctx, p, t.tread);
+  ctx.restore();
+
+  // 蓄力條
+  if (t.charging) {
+    const w = 34;
+    ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fillRect(t.x - w / 2 - 1, t.y - 28, w + 2, 7);
+    const full = t.charge >= 1;
+    ctx.fillStyle = full ? (Math.floor(performance.now() / 90) % 2 ? '#e63b1f' : '#222') : p.color;
+    ctx.fillRect(t.x - w / 2, t.y - 27, w * t.charge, 5);
+  }
+}
+
+function drawBullets() {
+  // 反彈殘影：反彈瞬間留下的一小段軌跡，短暫淡出
+  ctx.lineCap = 'round';
+  for (const g of ghosts) {
+    const a = 1 - g.t / g.dur;
+    ctx.strokeStyle = 'rgba(0,0,0,' + (a * 0.32).toFixed(3) + ')';
+    ctx.lineWidth = 2 + a * 3;
+    ctx.beginPath();
+    g.pts.forEach((p, i) => { if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); });
+    ctx.stroke();
+  }
+  for (const b of bullets) {
+    const n = b.trail.length;
+    if (n > 1) {
+      ctx.lineCap = 'round';
+      for (let i = 1; i < n; i++) {
+        const a = i / n;
+        ctx.strokeStyle = 'rgba(0,0,0,' + (a * 0.28).toFixed(3) + ')';
+        ctx.lineWidth = 1 + a * 2.5;
+        ctx.beginPath(); ctx.moveTo(b.trail[i - 1].x, b.trail[i - 1].y); ctx.lineTo(b.trail[i].x, b.trail[i].y); ctx.stroke();
+      }
+    }
+    if (b.age > CONFIG.bullet.life - 1 && Math.floor(b.age * 10) % 2 === 0) continue;  // 快消失時閃爍
+    ctx.fillStyle = '#111';
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+  }
+}
+
+function drawEffects() {
+  for (const b of booms) {
+    const pr = b.t / b.dur, r = b.r * (0.3 + 0.7 * pr);
+    const g = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, r);
+    g.addColorStop(0, `rgba(255,240,150,${1 - pr})`);
+    g.addColorStop(0.45, `rgba(255,140,30,${0.9 * (1 - pr)})`);
+    g.addColorStop(1, 'rgba(230,60,20,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(b.x, b.y, r, 0, TAU); ctx.fill();
+  }
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, p.life / p.max);
+    if (p.spark) {                                     // 火花：沿速度方向拖出一小段亮線
+      ctx.strokeStyle = p.color; ctx.lineWidth = p.size; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.045, p.y - p.vy * 0.045); ctx.stroke();
+    } else if (p.debris) {                             // 磚牆碎片：旋轉的小矩形
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+      ctx.fillStyle = p.color; ctx.fillRect(-p.size / 2, -p.size / 3, p.size, p.size * 0.66);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+    }
+  }
+  ctx.globalAlpha = 1;
+  for (const r of rings) {
+    const pr = r.t / r.dur;
+    ctx.globalAlpha = 1 - pr;
+    ctx.strokeStyle = r.color; ctx.lineWidth = r.big ? 3 : 1.6;
+    ctx.beginPath(); ctx.arc(r.x, r.y, (r.big ? 10 + 52 * pr : 3 + 12 * pr), 0, TAU); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawOverlayText() {
+  const cx = COLS * S / 2;
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 15px "Microsoft JhengHei","PingFang TC",sans-serif';
+  feed.forEach((f, i) => {
+    ctx.globalAlpha = Math.min(1, f.life);
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    const w = ctx.measureText(f.text).width + 20;
+    ctx.fillRect(cx - w / 2, 10 + i * 26, w, 22);
+    ctx.fillStyle = f.color;
+    ctx.fillText(f.text, cx, 26 + i * 26);
+  });
+  ctx.globalAlpha = 1;
+
+  // 玩家3 的游標
+  if (state === 'playing' && nPlayers >= 3 && mouse.active && tanks[2] && tanks[2].alive) {
+    ctx.strokeStyle = PLAYERS[2].color; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(mouse.x, mouse.y, 9, 0, TAU); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(mouse.x - 14, mouse.y); ctx.lineTo(mouse.x - 5, mouse.y);
+    ctx.moveTo(mouse.x + 5, mouse.y); ctx.lineTo(mouse.x + 14, mouse.y);
+    ctx.moveTo(mouse.x, mouse.y - 14); ctx.lineTo(mouse.x, mouse.y - 5);
+    ctx.moveTo(mouse.x, mouse.y + 5); ctx.lineTo(mouse.x, mouse.y + 14);
+    ctx.stroke();
+  }
+
+  // 開局：顯示地圖名稱（期間坦克不能動）
+  if (state === 'playing' && introTimer > 0) {
+    const a = Math.min(1, introTimer / 0.4);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = 'rgba(255,255,255,0.86)';
+    ctx.fillRect(0, ROWS * S / 2 - 52, COLS * S, 104);
+    ctx.fillStyle = '#2f3237'; ctx.font = 'bold 40px "Microsoft JhengHei","PingFang TC",sans-serif';
+    ctx.fillText(mapName, cx, ROWS * S / 2 + 4);
+    ctx.fillStyle = '#7b808a'; ctx.font = '16px "Microsoft JhengHei","PingFang TC",sans-serif';
+    ctx.fillText('準備！', cx, ROWS * S / 2 + 34);
+    ctx.globalAlpha = 1;
+  }
+
+  if (state === 'paused') {
+    ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.fillRect(0, 0, COLS * S, ROWS * S);
+    ctx.fillStyle = '#333'; ctx.font = 'bold 44px "Microsoft JhengHei","PingFang TC",sans-serif';
+    ctx.fillText('已暫停', cx, ROWS * S / 2);
+    ctx.font = '18px "Microsoft JhengHei","PingFang TC",sans-serif';
+    ctx.fillText('按 P 繼續', cx, ROWS * S / 2 + 36);
+  }
+}
+
+function render() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.save();
+  ctx.translate(PAD, PAD);
+  if (shake > 0) {                                     // 震動幅度隨剩餘時間線性衰減
+    const m = CONFIG.fx.shakeMag * shake / CONFIG.fx.shakeTime;
+    ctx.translate(rand(-m, m), rand(-m, m));
+  }
+  drawMap();
+  if (CONFIG.items.showMarkers) drawItemMarkers();
+  drawPickups();
+  for (const t of tanks) if (t.alive) { drawTank(t); drawTankItemFx(t); }
+  drawBullets();
+  drawProjectiles(); drawLaserAim(); drawLasers();
+  drawGrass();                                         // 草叢蓋在坦克與砲彈上面
+  drawEffects();
+  drawBlasts();
+  ctx.restore();
+  ctx.save();
+  ctx.translate(PAD, PAD);
+  drawOverlayText();
+  ctx.restore();
+}
+
+/* =====================================================================
+ *  主迴圈
+ * ===================================================================== */
+let lastTime = performance.now();
+function frame(now) {
+  let dt = (now - lastTime) / 1000;
+  lastTime = now;
+  if (!(dt > 0)) dt = 0;
+  dt = Math.min(dt, 1 / 30);
+  if (state === 'playing') {
+    if (introTimer > 0) { introTimer -= dt; updateEffects(dt); }   // 開局倒數：只顯示地圖名稱
+    else updateWorld(dt);
+  }
+  else if (state === 'over') updateEffects(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+
+/* =====================================================================
+ *  選單
+ * ===================================================================== */
+function drawThumb(cv, data) {
+  const g = cv.getContext('2d');
+  const pad = 6;
+  const s = Math.min((cv.width - pad * 2) / data.cols, (cv.height - pad * 2) / data.rows);
+  const ox = (cv.width - data.cols * s) / 2, oy = (cv.height - data.rows * s) / 2;
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, cv.width, cv.height);
+  g.fillStyle = COL_FLOOR; g.fillRect(ox, oy, data.cols * s, data.rows * s);
+  if (data.terrain) {
+    for (let r = 0; r < data.rows; r++) for (let c = 0; c < data.cols; c++) {
+      const t = data.terrain[r][c];
+      if (!t) continue;
+      g.fillStyle = t === TERR_WATER ? '#a9d5ef' : '#7fc06a';
+      g.fillRect(ox + c * s, oy + r * s, s, s);
+    }
+  }
+  g.lineCap = 'round';
+  g.lineWidth = 2.2;
+  const line = (x1, y1, x2, y2, t) => {
+    g.strokeStyle = t === 2 ? '#c0713c' : COL_WALL;
+    g.beginPath(); g.moveTo(ox + x1 * s, oy + y1 * s); g.lineTo(ox + x2 * s, oy + y2 * s); g.stroke();
+  };
+  for (let y = 0; y <= data.rows; y++) for (let c = 0; c < data.cols; c++) if (data.H[y][c]) line(c, y, c + 1, y, data.H[y][c]);
+  for (let x = 0; x <= data.cols; x++) for (let r = 0; r < data.rows; r++) if (data.V[x][r]) line(x, r, x, r + 1, data.V[x][r]);
+}
+
+function buildMenu() {
+  mapListEl.innerHTML = '';
+  MAPS.forEach((m, i) => {
+    const card = document.createElement('button');
+    card.className = 'map' + (i === selMap ? ' sel' : '');
+    const cv = document.createElement('canvas');
+    cv.width = 220; cv.height = 150;
+    drawThumb(cv, makeMapData(m));
+    const nm = document.createElement('b'); nm.textContent = (m.random ? '🎲 ' : '') + m.name;
+    const ds = document.createElement('span'); ds.textContent = m.desc;
+    card.appendChild(cv); card.appendChild(nm); card.appendChild(ds);
+    card.addEventListener('click', () => {
+      selMap = i;
+      [...mapListEl.children].forEach((el, k) => el.classList.toggle('sel', k === i));
+    });
+    mapListEl.appendChild(card);
+  });
+}
+
+document.querySelectorAll('#playerBtns .opt').forEach(btn => {
+  btn.addEventListener('click', () => {
+    nPlayers = parseInt(btn.dataset.n, 10);
+    document.querySelectorAll('#playerBtns .opt').forEach(b => b.classList.toggle('sel', b === btn));
+  });
+});
+document.getElementById('startBtn').addEventListener('click', newMatch);
+document.getElementById('againBtn').addEventListener('click', newRound);
+document.getElementById('menuBtn').addEventListener('click', toMenu);
+document.getElementById('barMenu').addEventListener('click', () => { if (state !== 'menu') toMenu(); });
+function toggleMute() {
+  muted = !muted;
+  sndBtn.querySelector('.ic').textContent = muted ? '🔇' : '🔊';
+}
+sndBtn.addEventListener('click', () => { toggleMute(); sndBtn.blur(); });
+
+/* =====================================================================
+ *  輸入
+ * ===================================================================== */
+const PREVENT = new Set(['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter']);
+
+window.addEventListener('keydown', e => {
+  if (PREVENT.has(e.code)) e.preventDefault();
+  keys[e.code] = true;
+  if (e.repeat) return;
+
+  if (e.code === 'KeyM') { toggleMute(); return; }
+  if (e.code === 'KeyI') { CONFIG.items.showMarkers = !CONFIG.items.showMarkers; return; }   // 除錯：顯示道具刷新點
+  if (state === 'menu') {
+    if (e.code === 'Enter') newMatch();
+  } else if (state === 'over') {
+    if (e.code === 'Enter') newRound();
+    else if (e.code === 'Escape') toMenu();
+  } else if (state === 'playing' || state === 'paused') {
+    if (e.code === 'Escape') toMenu();
+    else if (e.code === 'KeyR') newRound();
+    else if (e.code === 'KeyP') state = state === 'paused' ? 'playing' : 'paused';
+  }
+});
+window.addEventListener('keyup', e => {
+  if (PREVENT.has(e.code)) e.preventDefault();
+  keys[e.code] = false;
+});
+window.addEventListener('blur', () => {
+  for (const k in keys) keys[k] = false;
+  mouse.down = false;
+});
+
+window.addEventListener('mousemove', e => {
+  const r = canvas.getBoundingClientRect();
+  const w = r.width || canvas.width, h = r.height || canvas.height;
+  mouse.x = (e.clientX - r.left) * canvas.width / w - PAD;
+  mouse.y = (e.clientY - r.top) * canvas.height / h - PAD;
+  mouse.active = true;
+});
+canvas.addEventListener('mousedown', e => {
+  if (e.button === 0) { mouse.down = true; e.preventDefault(); }
+});
+window.addEventListener('mouseup', e => { if (e.button === 0) mouse.down = false; });
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+/* =====================================================================
+ *  啟動
+ * ===================================================================== */
+buildMenu();
+loadMap(makeMapData(MAPS[0]));   // 選單背後先顯示預設地圖
+mapName = MAPS[0].name;
+updateHud();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
