@@ -98,6 +98,14 @@
   #arenaSetup .arena-actions .opt { padding:12px 18px; }
   #arenaSetup #arenaMsg { min-height:20px; color:#c0392b; }
   .start.alt { margin-top:10px; background:#2f6fb3; color:#fff; }
+  .bot-slot.off { opacity:.42; }
+  #duelSetup .panel { max-height:92vh; overflow:auto; }
+  #duelSetup select { padding:8px 10px; border-radius:8px; border:1px solid var(--line); font:inherit; }
+  #duelSetup .arena-actions { display:flex; gap:10px; align-items:center; margin-top:12px; }
+  #duelSetup .arena-actions .start { margin-top:0; flex:1; }
+  #duelSetup .arena-actions .opt { padding:12px 18px; }
+  #duelSetup #duelMsg { min-height:20px; color:#c0392b; }
+  .arena-mode.pve-mode #hint { display:block !important; }
   /* 避免手機／桌面模式把整個 canvas 放大到超出螢幕，造成 GPU tile 記憶體不足 */
   #stage { max-width: calc(100vw - 24px); }
   #game { max-width: 100%; height: auto !important; }
@@ -172,6 +180,7 @@
     </p>
     <button class="start" id="startBtn">開始遊戲（Enter）</button>
     <button class="start alt" id="arenaBtn">電子鬥蛐蛐（AI 大亂鬥）</button>
+    <button class="start alt" id="duelBtn">玩家 vs AI（1v1）</button>
   </div>
 </div>
 
@@ -181,7 +190,7 @@
     <h1>電子鬥蛐蛐 <small>AI 坦克大亂鬥</small></h1>
     <p class="rules">由程式控制坦克：每台車的 <code>decide(obs)</code> 每個 tick 回傳動作。先用內建示範，也可以把 Claude / ChatGPT / Gemini / DeepSeek / 豆包 / Grok 寫的 bot.js 貼進對應欄位。<br><b>競技場目前先關閉道具，採經典子彈模式；兩分鐘未分勝負作廢；普通 2/3 人模式仍保留道具。</b></p>
 
-    <h3>① 上場車數</h3>
+    <h3>① 出戰名單（點選 2～6 台）</h3>
     <div class="row" id="arenaCountBtns"></div>
 
     <h3>② 地圖</h3>
@@ -201,6 +210,26 @@
       <button class="opt" id="arenaBackBtn">返回</button>
     </div>
     <p id="arenaMsg"></p>
+  </div>
+</div>
+
+<!-- 玩家 vs AI 設定 -->
+<div id="duelSetup" class="overlay hidden">
+  <div class="panel">
+    <h1>玩家 vs AI <small>1v1 對戰</small></h1>
+    <p class="rules">玩家使用玩家 1 的操作：<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移動、<kbd>Q</kbd> 開火（按住蓄力）。對手由選定的 AI 程式控制。</p>
+
+    <h3>① 選擇對手 AI</h3>
+    <select id="duelAiSel"></select>
+
+    <h3>② 選擇地圖</h3>
+    <select id="duelMapSel"></select>
+
+    <div class="arena-actions">
+      <button class="start" id="duelStartBtn">開始對戰</button>
+      <button class="opt" id="duelBackBtn">返回</button>
+    </div>
+    <p id="duelMsg"></p>
   </div>
 </div>
 
@@ -2449,44 +2478,57 @@ function decide(obs) {
     0: `// ============================================================
 // 電子鬥蛐蛐 AI 坦克大亂鬥 Bot
 // Author: Claude (Anthropic)
-// Version: v2 — 牆邊移動流暢度修正（保留射擊 / 選目標 / 避彈邏輯）
+// Version: v3 — 狀態機移動 + 32 候選 rollout 避彈 + 自傷安全開火
 // ============================================================
 
-const STEP = 3, NSTEP = 14;
+const FWD = 140 / 30;          // 油門 1 時每個 AI tick 的位移 (px)
+const BACKR = 0.7;             // 後退速度比例
+const TURNMAX = 3.5 / 30;      // turn=1 時每個 AI tick 的旋轉 (rad)
+const BKEEP = 0.95;            // 子彈每次反彈保留的速度比例
+const NB = 26;                 // 子彈預測 tick 數（約 0.87 秒）
+const NR = 20;                 // rollout tick 數（約 0.67 秒）
+const PD = [25, 45, 65];       // 前方探測距離
+const KS = [0, 0.35, 0.7, 1.05, 1.4, 1.8, 2.3, 2.9];
+
 let MEM = freshMem();
 
 function freshMem() {
   return {
-    prevTick: -1, px: 0, py: 0, pA: 0, pThr: 0, pTurn: 0,
-    vScale: 1 / 30, spdObs: 0, turnObs: 0, bSpeed: 0, anyB: 0,
-    pBullets: [], tr: {}, gKey: '', graph: null,
-    // movement controller state
-    mode: 'run', wallSide: 0, modeT: 0, still: 0, boLen: 10,
-    hdCmd: null, dodgeT: 0, pCtl: false
+    prev: -1, px: 0, py: 0, pThr: 0, pTurn: 0, tr: {}, tid: -1,
+    gKey: '', graph: null, base: 420, lastCh: -1,
+    mode: 'run', modeT: 0, wallSide: 1, boLen: 20, boDir: 1, boRev: true,
+    boCount: 0, lastBoEnd: -999, still: 0, hdCmd: null, dodgeT: 0, ctl: false,
+    blkCnt: 0, bothCnt: 0, wfCnt: 0
   };
 }
 
-function nrmA(a) {
+function nrm(a) {
   if (!isFinite(a)) return 0;
   return a - 2 * Math.PI * Math.floor((a + Math.PI) / (2 * Math.PI));
 }
-function clampN(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+function pos(v, d) { return (typeof v === 'number' && isFinite(v) && v > 0) ? v : d; }
 
-function cfgNum(cfg, words) {
-  for (const k in cfg) {
-    const lk = k.toLowerCase();
-    let ok = true;
-    for (const w of words) { if (lk.indexOf(w) < 0) { ok = false; break; } }
-    if (ok && typeof cfg[k] === 'number' && isFinite(cfg[k])) return cfg[k];
-  }
-  return null;
+// 點到矩形距離
+function rd(x, y, r) {
+  const cx = x < r.x1 ? r.x1 : (x > r.x2 ? r.x2 : x);
+  const cy = y < r.y1 ? r.y1 : (y > r.y2 ? r.y2 : y);
+  return Math.hypot(x - cx, y - cy);
+}
+function circHits(rects, x, y, R) {
+  for (let i = 0; i < rects.length; i++) { if (rd(x, y, rects[i]) < R) return true; }
+  return false;
 }
 
-// ray vs inflated rects; returns {t, ax} (ax 0 = x-face, 1 = y-face) or null
+// 射線 vs 膨脹矩形；回傳 {t, ax(0=撞垂直面,1=撞水平面), i(矩形索引)} 或 null
 function castRay(rects, ox, oy, dx, dy, maxT, infl) {
-  let bestT = maxT, ax = -1;
+  const ex = ox + dx * maxT, ey = oy + dy * maxT;
+  const bx1 = Math.min(ox, ex) - infl, bx2 = Math.max(ox, ex) + infl;
+  const by1 = Math.min(oy, ey) - infl, by2 = Math.max(oy, ey) + infl;
+  let bestT = maxT, ax = -1, bi = -1;
   for (let i = 0; i < rects.length; i++) {
     const r = rects[i];
+    if (r.x2 < bx1 || r.x1 > bx2 || r.y2 < by1 || r.y1 > by2) continue;
     const x1 = r.x1 - infl, x2 = r.x2 + infl, y1 = r.y1 - infl, y2 = r.y2 + infl;
     let tn = -Infinity, tf = Infinity, axis = -1;
     if (dx > 1e-12 || dx < -1e-12) {
@@ -2501,22 +2543,24 @@ function castRay(rects, ox, oy, dx, dy, maxT, infl) {
       if (t2 < tf) tf = t2;
     } else if (oy <= y1 || oy >= y2) continue;
     if (tn > tf || tn <= 1e-7 || tn >= bestT) continue;
-    bestT = tn; ax = axis;
+    bestT = tn; ax = axis; bi = i;
   }
-  return ax < 0 ? null : { t: bestT, ax: ax };
+  return ax < 0 ? null : { t: bestT, ax: ax, i: bi };
 }
 
-// advance a bouncing point by dist
-function marchPt(rects, s, dist, infl, maxB) {
+// 子彈前進 dist：鋼牆反彈（速度 ×0.95），磚牆吸收，反彈次數用完消失
+function marchB(rects, s, dist, infl, maxB) {
   let g = 0;
   while (dist > 1e-6 && g++ < 6) {
     const h = castRay(rects, s.x, s.y, s.dx, s.dy, dist, infl);
     if (!h) { s.x += s.dx * dist; s.y += s.dy * dist; return; }
     s.x += s.dx * h.t; s.y += s.dy * h.t;
+    if (rects[h.i].ty === 2) { s.dead = true; return; }
+    if (s.b >= maxB) { s.dead = true; return; }
     if (h.ax === 0) s.dx = -s.dx; else s.dy = -s.dy;
     s.b++;
-    if (s.b > maxB) { s.dead = true; return; }
-    dist -= h.t;
+    s.v *= BKEEP;
+    dist = (dist - h.t) * BKEEP;
     s.x += s.dx * 1e-3; s.y += s.dy * 1e-3;
   }
 }
@@ -2550,45 +2594,25 @@ function segBlocked(rects, x1, y1, x2, y2, infl) {
   return false;
 }
 
-function circHitsWall(rects, x, y, R) {
-  const R2 = R * R;
-  for (let i = 0; i < rects.length; i++) {
-    const r = rects[i];
-    const cx = x < r.x1 ? r.x1 : (x > r.x2 ? r.x2 : x);
-    const cy = y < r.y1 ? r.y1 : (y > r.y2 ? r.y2 : y);
-    const dx = x - cx, dy = y - cy;
-    if (dx * dx + dy * dy < R2) return true;
-  }
-  return false;
-}
-
 function minDistLin(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1) {
   const dx0 = bx0 - ax0, dy0 = by0 - ay0, dx1 = bx1 - ax1, dy1 = by1 - ay1;
   const ex = dx1 - dx0, ey = dy1 - dy0, ee = ex * ex + ey * ey;
   let s = ee > 1e-9 ? -(dx0 * ex + dy0 * ey) / ee : 0;
-  s = clampN(s, 0, 1);
+  s = clamp(s, 0, 1);
   return Math.hypot(dx0 + ex * s, dy0 + ey * s);
 }
 
-function buildRects(walls, cell, W, H) {
-  let centerPat = 0, cornerPat = 0;
-  for (const w of walls) {
-    if (!w || !(w.w >= cell * 0.9 && w.h >= cell * 0.9)) continue;
-    const mx = ((w.x % cell) + cell) % cell, my = ((w.y % cell) + cell) % cell;
-    if (Math.abs(mx - cell / 2) < 2 && Math.abs(my - cell / 2) < 2) centerPat++;
-    else if ((mx < 2 || mx > cell - 2) && (my < 2 || my > cell - 2)) cornerPat++;
-  }
-  const center = centerPat > 0 && cornerPat === 0;
+function buildRects(walls, W, H) {
   const rects = [];
-  for (const w of walls) {
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
     if (!w || !isFinite(w.x) || !isFinite(w.y) || !isFinite(w.w) || !isFinite(w.h)) continue;
-    if (center) rects.push({ x1: w.x - w.w / 2, y1: w.y - w.h / 2, x2: w.x + w.w / 2, y2: w.y + w.h / 2 });
-    else rects.push({ x1: w.x, y1: w.y, x2: w.x + w.w, y2: w.y + w.h });
+    rects.push({ x1: w.x, y1: w.y, x2: w.x + w.w, y2: w.y + w.h, ty: w.type === 2 ? 2 : 1 });
   }
-  rects.push({ x1: -200, y1: -200, x2: 0, y2: H + 200 });
-  rects.push({ x1: W, y1: -200, x2: W + 200, y2: H + 200 });
-  rects.push({ x1: -200, y1: -200, x2: W + 200, y2: 0 });
-  rects.push({ x1: -200, y1: H, x2: W + 200, y2: H + 200 });
+  rects.push({ x1: -200, y1: -200, x2: 0, y2: H + 200, ty: 1 });
+  rects.push({ x1: W, y1: -200, x2: W + 200, y2: H + 200, ty: 1 });
+  rects.push({ x1: -200, y1: -200, x2: W + 200, y2: 0, ty: 1 });
+  rects.push({ x1: -200, y1: H, x2: W + 200, y2: H + 200, ty: 1 });
   return rects;
 }
 
@@ -2611,8 +2635,8 @@ function buildGraph(rects, cols, rows, cell, clr) {
       const i = r * cols + c;
       nb[i] = [];
       if (!free[i]) continue;
-      for (const d of dirs) {
-        const c2 = c + d[0], r2 = r + d[1];
+      for (let d = 0; d < 4; d++) {
+        const c2 = c + dirs[d][0], r2 = r + dirs[d][1];
         if (c2 < 0 || r2 < 0 || c2 >= cols || r2 >= rows) continue;
         const j = r2 * cols + c2;
         if (!free[j]) continue;
@@ -2636,162 +2660,229 @@ function bfsFrom(g, s, n) {
   return { dist: dist, par: par };
 }
 
-// trace a shot (with bounces); returns {f,len,b} / {self:true} / null
-function traceShot(C, me, a, foes) {
-  const s = { x: me.x, y: me.y, dx: Math.cos(a), dy: Math.sin(a) };
-  let total = 0;
+// ---------------- 射擊解算（含反彈、預判、自傷檢查） ----------------
+
+// 砲口起點：砲口卡牆或貼牆直射 → 從車身中心出發（與遊戲一致）
+function startPt(C, me, a) {
+  const dx = Math.cos(a), dy = Math.sin(a);
+  const mx = me.x + dx * 24, my = me.y + dy * 24;
+  let blocked = !!castRay(C.rects, me.x, me.y, dx, dy, 24 + C.br, 0);
+  if (!blocked) {
+    for (let i = 0; i < C.rects.length; i++) {
+      const r = C.rects[i];
+      if (mx > r.x1 - C.br && mx < r.x2 + C.br && my > r.y1 - C.br && my < r.y2 + C.br) { blocked = true; break; }
+    }
+  }
+  return blocked ? { x: me.x, y: me.y, c: true } : { x: mx, y: my, c: false };
+}
+
+// 子彈沿線段飛行 vs 等速移動的敵人（敵人位移上限 16 tick）
+function interceptDist(f, sx, sy, dx, dy, v, t0, t1) {
+  const TC = 16;
+  let bd = Infinity, bt = t0;
+  const kx = sx - dx * v * t0, ky = sy - dy * v * t0;
+  const tmax1 = Math.min(t1, TC);
+  if (tmax1 >= t0) {
+    const Ax = f.x - kx, Ay = f.y - ky;
+    const Bx = f.vx - dx * v, By = f.vy - dy * v;
+    const bb = Bx * Bx + By * By;
+    let t = bb > 1e-9 ? -(Ax * Bx + Ay * By) / bb : t0;
+    t = clamp(t, t0, tmax1);
+    const d = Math.hypot(Ax + Bx * t, Ay + By * t);
+    if (d < bd) { bd = d; bt = t; }
+  }
+  if (t1 > TC) {
+    const ts = Math.max(t0, TC);
+    const fx = f.x + f.vx * TC, fy = f.y + f.vy * TC;
+    const Cx = fx - kx, Cy = fy - ky;
+    let t = (Cx * dx + Cy * dy) / v;
+    t = clamp(t, ts, t1);
+    const d = Math.hypot(Cx - dx * v * t, Cy - dy * v * t);
+    if (d < bd) { bd = d; bt = t; }
+  }
+  return { d: bd, t: bt };
+}
+
+// ignoreFoes=false：回傳 {f,len,b,t} 命中敵人 / {self:true,t} 先打到自己 / null
+// ignoreFoes=true ：只算子彈（含反彈）多久後會回到自己身上
+function traceShot(C, me, a, foes, ignoreFoes) {
+  const st = startPt(C, me, a);
+  const s = { x: st.x, y: st.y, dx: Math.cos(a), dy: Math.sin(a) };
+  let total = 0, tm = 0, v = C.spd;
   for (let seg = 0; seg <= C.maxB; seg++) {
     const rem = C.maxTotal - total;
-    if (rem <= 0) return null;
+    if (rem <= 0 || tm > C.maxT) return null;
     const h = castRay(C.rects, s.x, s.y, s.dx, s.dy, rem, C.br);
     const segLen = h ? h.t : rem;
-    let bestD = Infinity, bestF = null;
-    for (let i = 0; i < foes.length; i++) {
-      const f = foes[i];
-      const proj0 = (f.x - s.x) * s.dx + (f.y - s.y) * s.dy;
-      const tEst = (total + clampN(proj0, 0, segLen)) / C.spd;
-      const ld = Math.min(tEst, 40) * 0.8;
-      const px = f.x + f.vx * ld, py = f.y + f.vy * ld;
-      const pr = clampN((px - s.x) * s.dx + (py - s.y) * s.dy, 0, segLen);
-      const d = Math.hypot(px - (s.x + s.dx * pr), py - (s.y + s.dy * pr));
-      if (d < f.R * 0.9 + C.br && total + pr < bestD) { bestD = total + pr; bestF = f; }
+    const t1 = tm + segLen / v;
+    let bestT = Infinity, bestF = null;
+    if (!ignoreFoes) {
+      for (let i = 0; i < foes.length; i++) {
+        const f = foes[i];
+        const r = interceptDist(f, s.x, s.y, s.dx, s.dy, v, tm, t1);
+        if (r.d < C.hitR + C.br - 1 && r.t < bestT) { bestT = r.t; bestF = f; }
+      }
     }
-    let selfD = Infinity;
+    let selfT = Infinity;
     if (seg > 0) {
-      const pr = clampN((me.x - s.x) * s.dx + (me.y - s.y) * s.dy, 0, segLen);
+      const pr = clamp((me.x - s.x) * s.dx + (me.y - s.y) * s.dy, 0, segLen);
       const d = Math.hypot(me.x - (s.x + s.dx * pr), me.y - (s.y + s.dy * pr));
-      if (d < C.myR + C.br + 2) selfD = total + pr;
+      if (d < C.selfR) selfT = tm + pr / v;
     }
-    if (bestF && bestD < selfD) return { f: bestF, len: bestD, b: seg };
-    if (selfD < Infinity) return { self: true };
+    if (bestF && bestT < selfT) return { f: bestF, len: total + (bestT - tm) * v, b: seg, t: bestT };
+    if (selfT < Infinity) return { self: true, t: selfT, b: seg };
     if (!h) return null;
-    s.x += s.dx * h.t; s.y += s.dy * h.t; total += h.t;
+    if (C.rects[h.i].ty === 2) return null;      // 磚牆吸收子彈
+    s.x += s.dx * h.t; s.y += s.dy * h.t;
+    total += h.t; tm = t1;
     if (h.ax === 0) s.dx = -s.dx; else s.dy = -s.dy;
+    v *= BKEEP;
     s.x += s.dx * 1e-3; s.y += s.dy * 1e-3;
   }
   return null;
 }
 
 function solveShot(C, me, foes, T0) {
+  C.rejSelf = 0;
   if (!foes.length) return null;
   const cand = [];
-  const N = 180;
-  for (let i = 0; i < N; i++) cand.push(i * 2 * Math.PI / N - Math.PI);
-  for (const f of foes) {
+  for (let i = 0; i < foes.length; i++) {
+    const f = foes[i];
     const d = Math.hypot(f.x - me.x, f.y - me.y);
-    const ld = Math.min(d / C.spd, 40) * 0.8;
+    const ld = Math.min(d / C.spd, 30);
     cand.push(Math.atan2(f.y + f.vy * ld - me.y, f.x + f.vx * ld - me.x));
+    cand.push(Math.atan2(f.y - me.y, f.x - me.x));
   }
-  let best = null, bestA = 0, bestCost = Infinity;
+  const N = 200;
+  for (let i = 0; i < N; i++) cand.push(i * 2 * Math.PI / N - Math.PI);
+
+  const list = [];
   for (let i = 0; i < cand.length; i++) {
-    if (i > 40 && Date.now() - T0 > 20) break;
+    if (i > 60 && Date.now() - T0 > 16) break;
     const a = cand[i];
-    const r = traceShot(C, me, a, foes);
-    if (!r || r.self) continue;
-    const cost = r.len + r.b * 120 + Math.abs(nrmA(a - me.angle)) * 70;
-    if (cost < bestCost) { bestCost = cost; best = r; bestA = a; }
+    const r = traceShot(C, me, a, foes, false);
+    if (!r) continue;
+    if (r.self) { C.rejSelf++; continue; }
+    list.push({ a: a, r: r, cost: r.len + r.b * 110 + Math.abs(nrm(a - me.angle)) * 70 });
   }
-  if (!best) return null;
-  const same = function (r) { return r && !r.self && r.f === best.f && r.b === best.b; };
-  const dlt = 0.004;
-  let lo = 0, hi = 0;
-  for (let k = 1; k <= 40; k++) { if (same(traceShot(C, me, bestA + k * dlt, foes))) hi = k * dlt; else break; }
-  for (let k = 1; k <= 40; k++) { if (same(traceShot(C, me, bestA - k * dlt, foes))) lo = -k * dlt; else break; }
-  let center = bestA + (hi + lo) / 2;
-  let half = (hi - lo) / 2 + dlt * 0.5;
-  if (!same(traceShot(C, me, center, foes))) { center = bestA; half = dlt; }
-  return { center: center, tol: Math.max(0.01, half * 0.8), b: best.b, len: best.len };
+  if (!list.length) return null;
+  list.sort(function (p, q) { return p.cost - q.cost; });
+
+  const bad = [];
+  let tried = 0;
+  for (let li = 0; li < list.length && tried < 5; li++) {
+    if (Date.now() - T0 > 26) break;
+    const it = list[li];
+    let skip = false;
+    for (let q = 0; q < bad.length; q++) {
+      if (Math.abs(nrm(it.a - bad[q].c)) <= bad[q].h) { skip = true; break; }
+    }
+    if (skip) continue;
+    tried++;
+    const best = it.r, bestA = it.a;
+    const same = function (r) { return r && !r.self && r.f === best.f && r.b === best.b; };
+    const dlt = 0.005;
+    let lo = 0, hi = 0;
+    for (let k = 1; k <= 30; k++) { if (same(traceShot(C, me, bestA + k * dlt, foes, false))) hi = k * dlt; else break; }
+    for (let k = 1; k <= 30; k++) { if (same(traceShot(C, me, bestA - k * dlt, foes, false))) lo = -k * dlt; else break; }
+    let center = bestA + (hi + lo) / 2;
+    let half = (hi - lo) / 2 + dlt * 0.5;
+    if (!same(traceShot(C, me, center, foes, false))) { center = bestA; half = dlt; }
+    const tol = Math.max(0.008, half * 0.8);
+
+    // 自傷安全檢查：打偏後子彈（含反彈）多快會回到自己身上
+    const need = best.b === 0 ? 12 : 20;
+    const chk = [center, center + tol * 0.8, center - tol * 0.8];
+    let ok = true;
+    for (let j = 0; j < chk.length; j++) {
+      const rr = traceShot(C, me, chk[j], foes, true);
+      if (rr && rr.self && rr.t < need) { ok = false; break; }
+    }
+    if (ok) return { center: center, tol: tol, b: best.b, len: best.len, f: best.f };
+    C.rejSelf++;
+    bad.push({ c: center, h: Math.max(tol, 0.03) });
+  }
+  return null;
+}
+
+// 子彈（含反彈）逐 tick 預測：回傳 xs/ys/ok
+function predB(rects, b, maxB, br) {
+  const sp = Math.hypot(b.vx, b.vy);
+  if (!(sp > 1e-6)) return null;
+  const s = { x: b.x, y: b.y, dx: b.vx / sp, dy: b.vy / sp, b: (b.bounces | 0), v: sp / 30, dead: false };
+  if (s.b > maxB) return null;
+  const life = Math.max(0, (5 - (b.age || 0)) * 30);
+  const xs = [b.x], ys = [b.y], ok = [true];
+  for (let k = 1; k <= NB; k++) {
+    if (!s.dead && k <= life) marchB(rects, s, s.v, br, maxB);
+    xs.push(s.x); ys.push(s.y); ok.push(!s.dead && k <= life);
+  }
+  return { xs: xs, ys: ys, ok: ok, r: (typeof b.r === 'number' && b.r > 0) ? b.r : br, w: 1 };
+}
+
+function predShot(rects, x0, y0, a, v, br, maxB, n) {
+  const s = { x: x0, y: y0, dx: Math.cos(a), dy: Math.sin(a), b: 0, v: v, dead: false };
+  const xs = [x0], ys = [y0], ok = [true];
+  for (let k = 1; k <= n; k++) {
+    if (!s.dead) marchB(rects, s, s.v, br, maxB);
+    xs.push(s.x); ys.push(s.y); ok.push(!s.dead);
+  }
+  return { xs: xs, ys: ys, ok: ok };
 }
 
 function think(obs, T0) {
   const me = obs.me;
   if (!me || !me.alive) return { turn: 0, throttle: 0, fire: false, charge: 1 };
-  const tick = (typeof obs.tick === 'number') ? obs.tick : MEM.prevTick + 1;
-  if (tick < MEM.prevTick) MEM = freshMem();
+  const tick = (typeof obs.tick === 'number' && isFinite(obs.tick)) ? obs.tick : MEM.prev + 1;
+  if (tick < MEM.prev || tick === 0) MEM = freshMem();
 
   const map = obs.map || {}, cfg = obs.config || {};
-  const cell = map.cell > 0 ? map.cell : 64;
+  const cell = map.cell > 0 ? map.cell : 90;
   const cols = map.cols > 0 ? map.cols : 11, rows = map.rows > 0 ? map.rows : 7;
   const W = cols * cell, H = rows * cell;
   const tanks = Array.isArray(obs.tanks) ? obs.tanks : [];
   const bullets = Array.isArray(obs.bullets) ? obs.bullets : [];
-  const wallsRaw = Array.isArray(map.walls) ? map.walls : [];
+  const walls = Array.isArray(map.walls) ? map.walls : [];
 
-  let myR = [me.r, me.radius, cfgNum(cfg, ['tank', 'rad'])].filter(function (v) {
-    return typeof v === 'number' && v >= cell * 0.05 && v <= cell * 0.45;
-  })[0];
-  if (!myR) myR = cell * 0.18;
-  let br = 3;
-  if (bullets.length && typeof bullets[0].r === 'number' && bullets[0].r > 0) br = bullets[0].r;
-  else {
-    const cb = cfgNum(cfg, ['bullet', 'rad']);
-    if (cb && cb > 0 && cb < cell * 0.2) br = cb;
-  }
-  br = clampN(br, 1, cell * 0.15);
-  let maxB = cfgNum(cfg, ['bounce']);
-  if (!(maxB >= 1 && maxB <= 8)) maxB = 3;
-  maxB = Math.round(maxB);
+  const myR = pos(cfg.tankRadius, pos(cfg.radius, 13));
+  const HITR = pos(cfg.hitRadius, 12);
+  const br = pos(cfg.bulletRadius, 4);
+  const maxB = (typeof cfg.maxBounces === 'number' && cfg.maxBounces >= 0) ? Math.round(cfg.maxBounces) : 3;
+  const maxOwn = Math.min(4, pos(cfg.maxBullets, 5));
 
-  const rects = buildRects(wallsRaw, cell, W, H);
+  const rects = buildRects(walls, W, H);
+  const near = [];
+  for (let i = 0; i < rects.length; i++) { if (rd(me.x, me.y, rects[i]) < 160) near.push(rects[i]); }
 
-  // ---- tracking ----
-  const dtick = MEM.prevTick >= 0 ? Math.max(1, tick - MEM.prevTick) : 0;
+  // ---------- 追蹤 ----------
+  const dtick = MEM.prev >= 0 ? tick - MEM.prev : 0;
   const okDt = dtick >= 1 && dtick <= 3;
   let moved = 0;
-  if (okDt) {
-    moved = Math.hypot(me.x - MEM.px, me.y - MEM.py) / dtick;
-    if (Math.abs(MEM.pThr) >= 0.5) {
-      const sp1 = moved / Math.abs(MEM.pThr);
-      if (sp1 > MEM.spdObs && sp1 < cell * 0.3) MEM.spdObs = sp1;
-    }
-    const da = Math.abs(nrmA(me.angle - MEM.pA)) / dtick;
-    if (Math.abs(MEM.pTurn) > 0.4) {
-      const r = da / Math.abs(MEM.pTurn);
-      if (r > MEM.turnObs && r < 0.6) MEM.turnObs = r;
-    }
-    // bullet speed calibration
-    if (MEM.pBullets.length) {
-      for (const b of bullets) {
-        const sp = Math.hypot(b.vx, b.vy);
-        if (!(sp > 1e-6)) continue;
-        let bp = null, bd = 1e9;
-        for (const p of MEM.pBullets) {
-          if (p.owner !== b.owner || p.bounces !== (b.bounces || 0)) continue;
-          const d = Math.hypot(b.x - p.x, b.y - p.y);
-          if (d < bd) { bd = d; bp = p; }
-        }
-        if (bp && bd > 0.5) {
-          const cs = ((b.x - bp.x) * b.vx + (b.y - bp.y) * b.vy) / (bd * sp);
-          const ratio = bd / (sp * dtick);
-          if (cs > 0.98 && ratio > 0.003 && ratio < 2) { MEM.vScale = ratio; break; }
-        }
-      }
+  if (okDt) moved = Math.hypot(me.x - MEM.px, me.y - MEM.py) / dtick;
+
+  // 卡住偵測：油門有推、位移卻幾乎為 0，連續 8 tick
+  if (okDt && MEM.ctl && Math.abs(MEM.pThr) >= 0.25 && MEM.mode !== 'backoff') {
+    const exp = Math.abs(MEM.pThr) * FWD * (MEM.pThr < 0 ? BACKR : 1);
+    if (moved < 0.25 * exp) MEM.still++; else MEM.still = Math.max(0, MEM.still - 2);
+  } else MEM.still = Math.max(0, MEM.still - 1);
+
+  // 初速校準
+  for (let i = 0; i < bullets.length; i++) {
+    const b = bullets[i];
+    if (b.owner === me.id && (b.bounces | 0) === 0 && (b.age || 0) < 0.12 && MEM.lastCh >= 0) {
+      const sp = Math.hypot(b.vx, b.vy);
+      const base = sp / (0.7 + 0.6 * MEM.lastCh);
+      if (base > 150 && base < 1500) MEM.base = MEM.base * 0.7 + base * 0.3;
+      break;
     }
   }
-  const spdUse = MEM.spdObs > 0 ? MEM.spdObs : cell * 0.03;
-  const turnUse = MEM.turnObs > 0 ? MEM.turnObs : 0.06;
+  const spdFor = function (ch) { return MEM.base * (0.7 + 0.6 * ch) / 30; };
 
-  for (const b of bullets) {
-    const sp = Math.hypot(b.vx, b.vy) * MEM.vScale;
-    if (!(sp > 0)) continue;
-    if (b.owner === me.id) MEM.bSpeed = sp; else MEM.anyB = sp;
-  }
-  const bulletSpeed = MEM.bSpeed > 0 ? MEM.bSpeed : (MEM.anyB > 0 ? MEM.anyB : cell * 0.12);
-
-  // stuck detection: position nearly unchanged while the controller was driving
-  if (okDt) {
-    const expd = (MEM.spdObs > 0 ? MEM.spdObs : cell * 0.015) * Math.abs(MEM.pThr);
-    if (MEM.pCtl && Math.abs(MEM.pThr) >= 0.25 && MEM.mode !== 'backoff') {
-      if (moved < 0.3 * expd) MEM.still++; else MEM.still = 0;
-    } else MEM.still = Math.max(0, MEM.still - 1);
-  }
-
-  // foes
   const foes = [];
   const newTr = {};
-  for (const t of tanks) {
-    if (!t || !t.alive) continue;
-    if (t.id === me.id) continue;
+  for (let i = 0; i < tanks.length; i++) {
+    const t = tanks[i];
+    if (!t || !t.alive || t.id === me.id) continue;
     if (Math.abs(t.x - me.x) < 0.5 && Math.abs(t.y - me.y) < 0.5) continue;
     const key = String(t.id);
     const old = MEM.tr[key];
@@ -2799,47 +2890,60 @@ function think(obs, T0) {
     if (old && okDt) {
       vx = 0.6 * ((t.x - old.x) / dtick) + 0.4 * old.vx;
       vy = 0.6 * ((t.y - old.y) / dtick) + 0.4 * old.vy;
-      const sp = Math.hypot(vx, vy);
-      if (sp > cell * 0.3) { vx = 0; vy = 0; }
+      if (Math.hypot(vx, vy) > FWD * 1.3) { vx = 0; vy = 0; }
     }
     newTr[key] = { x: t.x, y: t.y, vx: vx, vy: vy };
     foes.push({
       id: t.id, x: t.x, y: t.y, vx: vx, vy: vy, ang: t.angle,
-      cd: typeof t.cooldown === 'number' ? t.cooldown : 0,
-      R: (typeof t.r === 'number' && t.r > 0) ? t.r : myR
+      cd: typeof t.cooldown === 'number' ? t.cooldown : 0
     });
   }
   MEM.tr = newTr;
 
-  // ---- shot solution ----
+  if (!foes.length) {
+    MEM.px = me.x; MEM.py = me.y; MEM.pThr = 0; MEM.pTurn = 0; MEM.prev = tick; MEM.ctl = false;
+    return { turn: 0, throttle: 0, fire: false, charge: 1 };
+  }
+
+  // ---------- 射擊解算 ----------
   const C = {
-    rects: rects, br: br, maxB: maxB, maxTotal: (W + H) * 1.1,
-    myR: myR, spd: Math.max(0.5, bulletSpeed)
+    rects: rects, br: br, maxB: maxB, maxTotal: (W + H) * 2.2, maxT: 90,
+    hitR: HITR, selfR: HITR + br + 6, myR: myR, spd: spdFor(1), rejSelf: 0
   };
   let sol = solveShot(C, me, foes, T0);
+  let charge = 1;
+  if (!sol && C.rejSelf > 0 && Date.now() - T0 < 14) {
+    const C2 = Object.assign({}, C, { spd: spdFor(0.4) });
+    const s2 = solveShot(C2, me, foes, T0);
+    if (s2) { sol = s2; charge = 0.4; C.spd = C2.spd; }
+  }
 
-  // ---- navigation ----
+  // ---------- 導航：黏著目標 + BFS ----------
   let target = null, wp = null, los = false, tdist = 0;
-  if (foes.length) {
+  {
     const clr = Math.min(myR + 2, cell * 0.5 - 3);
-    const gk = cols + 'x' + rows + 'x' + cell + 'x' + rects.length + 'x' + Math.round(clr);
+    const gk = cols + 'x' + rows + 'x' + cell + 'x' + rects.length;
     if (MEM.gKey !== gk || !MEM.graph) { MEM.graph = buildGraph(rects, cols, rows, cell, clr); MEM.gKey = gk; }
     const g = MEM.graph;
     const cidx = function (x, y) {
-      return clampN(Math.floor(y / cell), 0, rows - 1) * cols + clampN(Math.floor(x / cell), 0, cols - 1);
+      return clamp(Math.floor(y / cell), 0, rows - 1) * cols + clamp(Math.floor(x / cell), 0, cols - 1);
     };
     const s0 = cidx(me.x, me.y);
     const reach = g.free[s0] ? bfsFrom(g, s0, cols * rows) : null;
-    let bestSc = Infinity;
-    for (const f of foes) {
+    const scoreOf = function (f) {
       const d = Math.hypot(f.x - me.x, f.y - me.y);
-      let sc = 1e6 + d;
-      if (reach) {
-        const pd0 = reach.dist[cidx(f.x, f.y)];
-        if (pd0 >= 0) sc = pd0 * cell + d * 0.2;
-      }
-      if (sc < bestSc) { bestSc = sc; target = f; }
+      if (reach) { const pdist = reach.dist[cidx(f.x, f.y)]; if (pdist >= 0) return pdist * cell + d * 0.2; }
+      return 1e6 + d;
+    };
+    let best = null, bs = Infinity, cur = null, cs = Infinity;
+    for (let i = 0; i < foes.length; i++) {
+      const s = scoreOf(foes[i]);
+      if (s < bs) { bs = s; best = foes[i]; }
+      if (foes[i].id === MEM.tid) { cur = foes[i]; cs = s; }
     }
+    target = (cur && cs <= bs + cell) ? cur : best;
+    MEM.tid = target.id;
+
     tdist = Math.hypot(target.x - me.x, target.y - me.y);
     los = !segBlocked(rects, me.x, me.y, target.x, target.y, br + 1);
     wp = { x: target.x, y: target.y };
@@ -2847,13 +2951,16 @@ function think(obs, T0) {
       const tc = cidx(target.x, target.y);
       if (reach.dist[tc] >= 0) {
         const path = [];
-        let cur = tc, guard = 0;
-        while (cur >= 0 && cur !== s0 && guard++ < 200) { path.push(cur); cur = reach.par[cur]; }
+        let c2 = tc, guard = 0;
+        while (c2 >= 0 && c2 !== s0 && guard++ < 200) { path.push(c2); c2 = reach.par[c2]; }
         path.push(s0);
         path.reverse();
         if (path.length > 1) {
           for (let i = Math.min(path.length - 1, 4); i >= 1; i--) {
-            if (i === path.length - 1) { wp = { x: target.x, y: target.y }; break; }
+            if (i === path.length - 1) {
+              if (!segBlocked(rects, me.x, me.y, target.x, target.y, myR + 2)) { wp = { x: target.x, y: target.y }; break; }
+              continue;
+            }
             const px = (path[i] % cols + 0.5) * cell, py = (Math.floor(path[i] / cols) + 0.5) * cell;
             if (i === 1 || !segBlocked(rects, me.x, me.y, px, py, myR + 2)) { wp = { x: px, y: py }; break; }
           }
@@ -2862,240 +2969,286 @@ function think(obs, T0) {
     }
   }
 
-  // ---- goal heading (attack logic unchanged) ----
-  let aiming = false, nearT = false, goalWp = null;
-  let hdG = me.angle, hd = me.angle, alignW = 30, thrPref = null, prefW = 0;
-  if (sol && (sol.b === 0 || Math.abs(nrmA(sol.center - me.angle)) < 1.7)) {
-    aiming = true; hd = sol.center; hdG = sol.center; alignW = 70; thrPref = 0; prefW = 3;
-  } else if (target) {
-    if (los && tdist < cell * 2.4) {
-      hdG = Math.atan2(target.y - me.y, target.x - me.x); nearT = true;
-    } else {
-      goalWp = wp;
-      hdG = Math.atan2(wp.y - me.y, wp.x - me.x);
-    }
+  // ---------- 目標航向 ----------
+  const aiming = !!(sol && (sol.b === 0 || Math.abs(nrm(sol.center - me.angle)) < 1.7));
+  let hdG = me.angle, goalWp = null, retreat = false;
+  if (aiming) hdG = sol.center;
+  else if (los && tdist < cell * 2.4) {
+    hdG = Math.atan2(target.y - me.y, target.x - me.x);
+    if (tdist < 130) retreat = true;
+  } else {
+    goalWp = wp;
+    hdG = Math.atan2(wp.y - me.y, wp.x - me.x);
   }
 
   // =====================================================
-  // ---- movement controller (persistent state machine) ----
+  // 移動控制器：run / wallFollow / backoff 狀態機
   // =====================================================
-  const KS = [0.3, 0.6, 0.9, 1.2, 1.5, 1.9, 2.4, 3.0];
-  let PR = myR + 8;
-  if (circHitsWall(rects, me.x, me.y, PR)) PR = myR + 2;
-  if (circHitsWall(rects, me.x, me.y, PR)) PR = Math.max(2, myR * 0.7);
-  // multi-point probe along an angle: first blocked distance among 25/45/65 px, else 99
-  const pd = function (a) {
+  const SOFT = myR + 8;
+  const clN = function (x, y) {
+    let m = 1e9;
+    for (let i = 0; i < near.length; i++) { const d = rd(x, y, near[i]); if (d < m) m = d; }
+    return m;
+  };
+  const c0 = clN(me.x, me.y);
+  // 前方多點探測（25/45/65）：回傳第一個「確認會撞」的距離，否則 99
+  const ahead = function (a) {
     const cx = Math.cos(a), cy = Math.sin(a);
     for (let i = 0; i < 3; i++) {
-      const d = i === 0 ? 25 : (i === 1 ? 45 : 65);
-      if (circHitsWall(rects, me.x + cx * d, me.y + cy * d, PR)) return d;
+      const d = PD[i];
+      const c = clN(me.x + cx * d, me.y + cy * d);
+      if (c < SOFT && c < c0 - 1.5) return d;
     }
     return 99;
   };
   const pickSide = function (g) {
-    const sp = MEM.wallSide || (nrmA(g - me.angle) >= 0 ? 1 : -1);
-    const sc = function (s) { return pd(g + s * 0.6) + pd(g + s * 1.2) + pd(g + s * 1.8); };
-    return (sc(-sp) > sc(sp) + 20) ? -sp : sp;
+    const cur = MEM.wallSide || (nrm(g - me.angle) >= 0 ? 1 : -1);
+    const sc = function (s) { return ahead(g + s * 0.7) + ahead(g + s * 1.4) + ahead(g + s * 2.1); };
+    return (sc(-cur) > sc(cur) + 20) ? -cur : cur;
   };
   const wfHead = function (g, side) {
-    let ha = g + side * KS[0], bc = -1;
+    let ha = g + side * KS[1], bc = -1;
     for (let i = 0; i < KS.length; i++) {
-      const a = g + side * KS[i], c = pd(a);
+      const a = g + side * KS[i], c = ahead(a);
       if (c >= 99) return { a: a, c: c };
       if (c > bc) { bc = c; ha = a; }
     }
     return { a: ha, c: bc };
   };
-  const clrF = function (d) { return d <= 25 ? 0.3 : (d <= 45 ? 0.5 : (d <= 65 ? 0.7 : 1)); };
+  const startBackoff = function () {
+    MEM.boCount = (tick - MEM.lastBoEnd <= 90) ? MEM.boCount + 1 : 1;
+    MEM.mode = 'backoff'; MEM.modeT = 0; MEM.still = 0;
+    MEM.boLen = 20 + (MEM.boCount >= 2 ? 4 : 0);
+    MEM.boRev = ahead(me.angle + Math.PI) >= 45;
+    const l = ahead(me.angle - 1.2) + ahead(me.angle - 2.0);
+    const r = ahead(me.angle + 1.2) + ahead(me.angle + 2.0);
+    MEM.boDir = (l > r + 10) ? -1 : (r > l + 10 ? 1 : (MEM.wallSide || 1) * (MEM.boCount >= 2 ? -1 : 1));
+  };
 
-  const gain = Math.min(2.5, 0.8 / turnUse);
-  const pdFw = pd(me.angle);
-  let smoothTurn = 0, thrT = 0;
+  if (MEM.hdCmd === null || !isFinite(MEM.hdCmd)) MEM.hdCmd = me.angle;
+  const doAim = aiming && MEM.mode !== 'backoff';
+  const paused = MEM.dodgeT > 0;
 
-  if (aiming) {
-    const diffA = nrmA(hd - me.angle);
-    smoothTurn = clampN(0.8 * diffA / turnUse, -1, 1);
-    thrT = pdFw >= 99 ? 0.4 : 0;
-    thrPref = 0; prefW = 3;
-  } else if (!target) {
-    smoothTurn = 0; thrT = 0; thrPref = 0; prefW = 1;
-  } else {
-    const paused = MEM.dodgeT > 0;
-    let mode = MEM.mode;
-    if (MEM.hdCmd === null || !isFinite(MEM.hdCmd)) MEM.hdCmd = me.angle;
-    if (!paused) {
-      MEM.modeT++;
-      if (mode === 'backoff') {
-        if (MEM.modeT >= MEM.boLen) {
-          MEM.wallSide = pickSide(hdG);
-          mode = 'wallFollow'; MEM.modeT = 0; MEM.still = 0; MEM.hdCmd = me.angle;
-        }
-      } else {
-        const dHd = pd(hdG);
-        let bo = MEM.still >= 8;
-        if (!bo && MEM.modeT >= 3 && dHd < 45 && pd(hdG + 0.9) < 45 && pd(hdG - 0.9) < 45) bo = true;
-        if (!bo && mode === 'wallFollow' && MEM.modeT >= 6) {
-          const w0 = wfHead(hdG, MEM.wallSide || 1);
-          if (w0.c < 30) bo = true;
-        }
-        if (bo) {
-          mode = 'backoff'; MEM.modeT = 0; MEM.boLen = 10; MEM.still = 0;
-          MEM.wallSide = pickSide(hdG);
-        } else if (mode === 'run') {
-          if (dHd < 45) {
-            mode = 'wallFollow'; MEM.modeT = 0; MEM.wallSide = pickSide(hdG); MEM.hdCmd = me.angle;
-          }
-        } else {
-          if ((MEM.modeT >= 10 && dHd >= 65) || MEM.modeT >= 80) { mode = 'run'; MEM.modeT = 0; }
-        }
+  if (!paused && !doAim) {
+    MEM.modeT++;
+    if (MEM.mode === 'backoff') {
+      if (MEM.modeT >= MEM.boLen) {                       // backoff 結束才選側
+        MEM.lastBoEnd = tick;
+        MEM.wallSide = MEM.boCount >= 2 ? -(MEM.wallSide || 1) : pickSide(hdG);
+        MEM.mode = 'wallFollow'; MEM.modeT = 0; MEM.still = 0;
+        MEM.hdCmd = me.angle; MEM.bothCnt = 0; MEM.wfCnt = 0; MEM.blkCnt = 0;
       }
-      MEM.mode = mode;
-    }
-
-    let hdT = hdG, thrBase = 1, turnOverride = null;
-    if (mode === 'wallFollow') {
-      hdT = wfHead(hdG, MEM.wallSide || 1).a;
-      thrBase = 0.7;
-      MEM.hdCmd = MEM.hdCmd + clampN(nrmA(hdT - MEM.hdCmd), -0.2, 0.2);
-    } else if (mode === 'backoff') {
-      MEM.hdCmd = me.angle;
-      const rear = pd(me.angle + Math.PI);
-      if (rear < 25) { thrT = 0; turnOverride = (MEM.wallSide || 1) * 0.8; }
-      else { thrT = rear < 45 ? -0.4 : -0.6; turnOverride = 0; }
     } else {
-      thrBase = nearT ? 0.6 : 1;
-      MEM.hdCmd = hdT;
+      const aG = ahead(hdG);
+      const both = aG <= 45 && ahead(hdG + 0.9) <= 45 && ahead(hdG - 0.9) <= 45;
+      MEM.bothCnt = both ? MEM.bothCnt + 1 : 0;
+      let go = MEM.still >= 8 || MEM.bothCnt >= 3;
+      if (MEM.mode === 'wallFollow') {
+        const w0 = wfHead(hdG, MEM.wallSide || 1);
+        MEM.wfCnt = w0.c <= 25 ? MEM.wfCnt + 1 : 0;
+        if (MEM.wfCnt >= 3) go = true;
+      }
+      if (go) startBackoff();
+      else if (MEM.mode === 'run') {
+        MEM.blkCnt = aG <= 45 ? MEM.blkCnt + 1 : 0;
+        if (MEM.blkCnt >= 3) {
+          MEM.mode = 'wallFollow'; MEM.modeT = 0; MEM.wallSide = pickSide(hdG);
+          MEM.hdCmd = me.angle; MEM.blkCnt = 0;
+        }
+      } else if ((MEM.modeT >= 22 && aG >= 99) || MEM.modeT >= 90) {
+        MEM.mode = 'run'; MEM.modeT = 0;
+      }
     }
+  }
+
+  // ---------- 本 tick 的移動指令 ----------
+  const mode = MEM.mode;
+  let turnT = 0, thrT = 0, hd = me.angle, alignW = 30;
+  if (doAim) {
+    hd = sol.center; alignW = 70;
+    const diff = nrm(hd - me.angle);
+    turnT = clamp(diff * 0.8 / TURNMAX, -1, 1);
+    const fa = ahead(me.angle);
+    const rearOK = ahead(me.angle + Math.PI) >= 45;
+    const dT = sol.f ? Math.hypot(sol.f.x - me.x, sol.f.y - me.y) : 999;
+    if (dT < 110 && rearOK) thrT = -0.45;
+    else if (fa >= 99) thrT = 0.45;
+    else if (fa > 45) thrT = 0.3;
+    else thrT = rearOK ? -0.3 : 0;
+  } else if (mode === 'backoff') {
+    hd = me.angle;
+    const rr = ahead(me.angle + Math.PI);
+    if (MEM.boRev && rr > 25) thrT = -0.6;
+    else if (!MEM.boRev && ahead(me.angle) >= 45) thrT = 0.3;
+    else thrT = 0;
+    turnT = MEM.boDir * 0.7;
+  } else {
+    const hdT = mode === 'wallFollow' ? wfHead(hdG, MEM.wallSide || 1).a : hdG;
+    MEM.hdCmd = nrm(MEM.hdCmd + clamp(nrm(hdT - MEM.hdCmd), -0.2, 0.2));
     hd = MEM.hdCmd;
-    const diff = nrmA(hd - me.angle);
-    if (mode !== 'backoff') {
-      const af = Math.abs(diff) > 1.4 ? 0.4 : (Math.abs(diff) > 0.7 ? 0.6 : 1);
-      thrT = thrBase * Math.min(clrF(pdFw), af);
-      if (thrT < 0.3) thrT = 0.3;
-      if (mode === 'wallFollow' && thrT < 0.4 && pdFw > 25) thrT = 0.4;
-      smoothTurn = Math.abs(diff) < 0.02 ? 0 : clampN(diff * gain, -1, 1);
-    } else {
-      smoothTurn = turnOverride;
-    }
-    thrPref = thrT; prefW = 3;
+    const diff = nrm(hd - me.angle);
+    const fa = ahead(me.angle);
+    const cf = fa <= 25 ? 0.3 : (fa <= 45 ? 0.5 : (fa <= 65 ? 0.7 : 1));
+    const af = Math.abs(diff) > 1.4 ? 0.35 : (Math.abs(diff) > 0.7 ? 0.6 : 1);
+    const base = mode === 'wallFollow' ? 0.7 : 0.9;
+    thrT = base * Math.min(cf, af);
+    if (thrT < 0.3) thrT = 0.3;                           // 不站樁
+    if (fa <= 25 && Math.abs(diff) > 0.4) thrT = 0.2;
+    if (retreat && mode === 'run' && Math.abs(diff) < 0.6 && ahead(me.angle + Math.PI) >= 45) thrT = -0.45;
+    turnT = Math.abs(diff) < 0.02 ? 0 : clamp(diff * 2.5, -1, 1);
   }
 
-  // smooth throttle (no 1 <-> -1 flipping)
-  const lim = MEM.mode === 'backoff' ? 0.3 : 0.25;
-  let smoothThr = MEM.pThr + clampN(thrT - MEM.pThr, -lim, lim);
-  if (Math.abs(smoothThr) < 0.02) smoothThr = 0;
+  // 平滑（轉向、油門都有每 tick 變化上限）
+  const slewT = doAim ? 1.2 : 0.6;
+  const smoothTurn = clamp(MEM.pTurn + clamp(turnT - MEM.pTurn, -slewT, slewT), -1, 1);
+  const slewH = (mode === 'backoff' && !doAim) ? 0.4 : 0.25;
+  let smoothThr = MEM.pThr + clamp(thrT - MEM.pThr, -slewH, slewH);
+  if (Math.abs(smoothThr) < 0.03) smoothThr = 0;
+  smoothThr = clamp(smoothThr, -1, 1);
 
-  // ---- bullet predictions ----
+  // =====================================================
+  // 子彈預測 + 32 候選 rollout 避彈
+  // =====================================================
   const preds = [];
-  const ownSkip = 3 * myR + 8;
-  for (const b of bullets) {
-    const sp = Math.hypot(b.vx, b.vy);
-    if (!(sp > 1e-6)) continue;
-    const spt = sp * MEM.vScale;
-    const s = { x: b.x, y: b.y, dx: b.vx / sp, dy: b.vy / sp, b: b.bounces || 0, dead: false };
-    if (s.b > maxB) continue;
-    const own = b.owner === me.id;
-    const xs = [b.x], ys = [b.y], ok = [own ? Math.hypot(b.x - me.x, b.y - me.y) >= ownSkip : true];
-    for (let k = 1; k <= NSTEP; k++) {
-      if (!s.dead) marchPt(rects, s, spt * STEP, br, maxB);
-      xs.push(s.x); ys.push(s.y);
-      let v = !s.dead;
-      if (v && own && Math.hypot(s.x - me.x, s.y - me.y) < ownSkip) v = false;
-      ok.push(v);
-    }
-    preds.push({ xs: xs, ys: ys, ok: ok, r: (typeof b.r === 'number' && b.r > 0) ? b.r : br, w: 1 });
+  for (let i = 0; i < bullets.length; i++) {
+    const b = bullets[i];
+    if (b.owner === me.id && (b.age || 0) < 0.12 && (b.bounces | 0) === 0) continue;   // 剛出膛的自己子彈免疫
+    const p = predB(rects, b, maxB, br);
+    if (p) preds.push(p);                                // 含自己反彈回來的子彈
   }
-  for (const f of foes) {
-    if (f.cd > 0.35 || typeof f.ang !== 'number') continue;
-    const dx = Math.cos(f.ang), dy = Math.sin(f.ang);
-    const s = { x: f.x + dx * (f.R + 4), y: f.y + dy * (f.R + 4), dx: dx, dy: dy, b: 0, dead: false };
+  for (let i = 0; i < foes.length; i++) {
+    const f = foes[i];
+    if (f.cd > 0.4 || typeof f.ang !== 'number') continue;
+    const s = { x: f.x + Math.cos(f.ang) * 24, y: f.y + Math.sin(f.ang) * 24, dx: Math.cos(f.ang), dy: Math.sin(f.ang), b: 0, v: spdFor(1), dead: false };
     const xs = [s.x], ys = [s.y], ok = [true];
-    for (let k = 1; k <= NSTEP; k++) {
-      if (!s.dead) marchPt(rects, s, bulletSpeed * STEP, br, maxB);
+    for (let k = 1; k <= NB; k++) {
+      if (!s.dead) marchB(rects, s, s.v, br, maxB);
       xs.push(s.x); ys.push(s.y); ok.push(!s.dead);
     }
-    preds.push({ xs: xs, ys: ys, ok: ok, r: br, w: 0.12 });
+    preds.push({ xs: xs, ys: ys, ok: ok, r: br, w: 0.15 });
   }
 
-  // ---- rollout planner (dodging) ----
-  const Rsim = myR * 0.9;
-  const sim = function (c) {
-    let x = me.x, y = me.y, a = me.angle, penH = 0, penS = 0, other = 0, blk = 0;
-    const hitF = new Array(preds.length).fill(false);
-    for (let k = 1; k <= NSTEP; k++) {
-      let rot;
-      if (c.k === 0) rot = c.t * turnUse * STEP;
-      else rot = clampN(nrmA(hd + c.off - a) * 0.9, -turnUse * STEP, turnUse * STEP);
-      a += rot;
-      const mv = c.th * spdUse * STEP;
-      let nx = x + Math.cos(a) * mv, ny = y + Math.sin(a) * mv;
-      if (mv !== 0 && circHitsWall(rects, nx, ny, Rsim)) { blk++; nx = x; ny = y; }
+  const Rsim = myR - 0.3;
+  const rotFrac = doAim ? 0.8 : 0.29;
+  const firstAct = function (c) {
+    if (c.sm) return { t: smoothTurn, th: smoothThr };
+    if (c.k === 0) return { t: c.t, th: c.th };
+    if (c.k === 1) return { t: clamp(nrm(hd + c.off - me.angle) * 0.8 / TURNMAX, -1, 1), th: c.th };
+    return { t: c.t1, th: c.th1 };
+  };
+  const sim = function (c, keep, noThreat) {
+    let x = me.x, y = me.y, a = me.angle;
+    let penH = 0, penS = 0, nearP = 0, other = 0, blk = 0, hit = false;
+    const hitF = noThreat ? null : new Array(preds.length).fill(false);
+    const px = keep ? [x] : null, py = keep ? [y] : null;
+    for (let k = 1; k <= NR; k++) {
+      let t, th;
+      if (c.k === 0) { t = c.t; th = c.th; }
+      else if (c.k === 1) {
+        const rot = clamp(nrm(hd + c.off - a) * rotFrac, -TURNMAX, TURNMAX);
+        t = rot / TURNMAX; th = c.th;
+      } else if (k <= c.n1) { t = c.t1; th = c.th1; }
+      else { t = c.t2; th = c.th2; }
+      a += t * TURNMAX;
+      const mv = th * FWD * (th < 0 ? BACKR : 1);
+      const ox = x, oy = y;
+      if (mv !== 0) {
+        const nx = x + Math.cos(a) * mv;
+        if (!circHits(near, nx, y, Rsim)) x = nx;
+        const ny = y + Math.sin(a) * mv;
+        if (!circHits(near, x, ny, Rsim)) y = ny;
+        if (Math.abs(x - ox) + Math.abs(y - oy) < 0.2 * Math.abs(mv)) blk++;
+      }
+      if (keep) { px.push(x); py.push(y); }
+      if (noThreat) continue;
       for (let pi = 0; pi < preds.length; pi++) {
         const p = preds[pi];
         if (!p.ok[k]) continue;
         const x0 = p.ok[k - 1] ? p.xs[k - 1] : p.xs[k];
         const y0 = p.ok[k - 1] ? p.ys[k - 1] : p.ys[k];
-        const md = minDistLin(x, y, nx, ny, x0, y0, p.xs[k], p.ys[k]);
-        const thr = myR + p.r + 3;
+        const md = minDistLin(ox, oy, x, y, x0, y0, p.xs[k], p.ys[k]);
+        const thr = HITR + p.r + 3;
         if (md < thr) {
           if (!hitF[pi]) {
             hitF[pi] = true;
-            const v = p.w * (2500 + 250 * (NSTEP - k));
-            if (p.w >= 1) penH += v; else penS += v;
+            const v = p.w * (2500 + 250 * (NR - k));
+            if (p.w >= 1) { penH += v; hit = true; } else penS += v;
           }
         } else if (md < thr + 12) {
           const v = p.w * (thr + 12 - md) * 6;
-          if (p.w >= 1) penH += v; else penS += v;
+          if (p.w >= 1) nearP += v; else penS += v;
         }
       }
       for (let fi = 0; fi < foes.length; fi++) {
-        if (Math.hypot(nx - foes[fi].x, ny - foes[fi].y) < 2 * myR + 8) other += 20;
+        if (Math.hypot(x - foes[fi].x, y - foes[fi].y) < 2 * myR + 10) other += 22;
       }
-      x = nx; y = ny;
+      const cw = clN(x, y);
+      if (cw < SOFT) other += (SOFT - cw) * 0.6;
     }
-    other += blk * 10 + Math.abs(nrmA(hd - a)) * alignW;
+    other += blk * 14 + Math.abs(nrm(hd - a)) * alignW;
     if (goalWp) other += Math.hypot(goalWp.x - x, goalWp.y - y) * 0.9;
-    if (thrPref !== null) other += prefW * Math.abs(c.th - thrPref);
-    return { pen: penH + penS + other, penH: penH, penS: penS };
+    const fa0 = firstAct(c);
+    other += 5 * Math.abs(fa0.th - MEM.pThr) + 3 * Math.abs(fa0.t - MEM.pTurn);
+    return { pen: penH + penS + nearP + other, penH: penH, penS: penS, nearP: nearP, hit: hit, px: px, py: py };
   };
 
-  const cands = [{ k: 0, off: 0, th: smoothThr, t: smoothTurn, sm: true }];
-  const offs = [0, Math.PI / 2, -Math.PI / 2, Math.PI];
-  for (const off of offs) for (const th of [1, 0, -1]) cands.push({ k: 1, off: off, th: th, t: 0, sm: false });
-  for (const t of [-1, -0.5, 0, 0.5, 1]) for (const th of [1, 0, -1]) cands.push({ k: 0, off: 0, th: th, t: t, sm: false });
+  const smCand = (mode === 'backoff' && !doAim)
+    ? { k: 0, t: smoothTurn, th: smoothThr, sm: true }
+    : { k: 1, off: 0, th: smoothThr, sm: true };
 
-  const rs = sim(cands[0]);
-  const realDanger = rs.penH >= 120 || rs.penS >= 250;
   let turn = smoothTurn, throttle = smoothThr, dodging = false;
-  if (realDanger || MEM.dodgeT > 0) {
-    let bestS = rs.pen, bestC = cands[0];
-    for (let ci = 1; ci < cands.length; ci++) {
-      if (ci > 4 && Date.now() - T0 > 34) break;
-      const r = sim(cands[ci]);
-      if (r.pen < bestS) { bestS = r.pen; bestC = cands[ci]; }
-    }
-    if (!bestC.sm) {
-      dodging = true;
-      if (bestC.k === 0) turn = bestC.t;
-      else turn = clampN(0.8 * nrmA(hd + bestC.off - me.angle) / turnUse, -1, 1);
-      throttle = bestC.th;
+  let realDanger = false;
+  if (preds.length) {
+    const rs = sim(smCand, false, false);
+    realDanger = rs.hit || rs.nearP >= 150 || rs.penS >= 700;
+    if (realDanger || MEM.dodgeT > 0) {
+      const cands = [smCand];
+      const offs = [0, Math.PI / 2, -Math.PI / 2, Math.PI];
+      for (let i = 0; i < offs.length; i++) for (const th of [1, 0.5, -0.6]) cands.push({ k: 1, off: offs[i], th: th });
+      for (const t of [-1, -0.5, 0, 0.5, 1]) for (const th of [1, 0.4, -0.7]) cands.push({ k: 0, t: t, th: th });
+      for (const t of [-1, 1]) for (const th of [1, -0.7]) cands.push({ k: 2, t1: t, th1: th, n1: 7, t2: 0, th2: 1 });
+      let bestS = rs.pen, bestC = smCand;
+      for (let ci = 1; ci < cands.length; ci++) {
+        if (ci > 6 && Date.now() - T0 > 36) break;
+        const r = sim(cands[ci], false, false);
+        if (r.pen < bestS) { bestS = r.pen; bestC = cands[ci]; }
+      }
+      if (!bestC.sm) {
+        dodging = true;
+        const fa = firstAct(bestC);
+        turn = fa.t; throttle = fa.th;
+      }
     }
   }
   if (realDanger) MEM.dodgeT = 3;
   else if (MEM.dodgeT > 0) MEM.dodgeT--;
 
-  // ---- fire (unchanged) ----
+  // =====================================================
+  // 開火：瞄準 + 冷卻 + 彈數 + 自傷模擬
+  // =====================================================
   let fire = false;
-  if (sol && !(me.cooldown > 0.001)) {
-    if (Math.abs(nrmA(sol.center - me.angle)) < sol.tol) fire = true;
+  if (sol && !(me.cooldown > 0.001) && (me.bullets | 0) < maxOwn) {
+    const fireAng = me.angle + 0.5 * turn * TURNMAX;      // 遊戲先轉向再開火
+    if (Math.abs(nrm(sol.center - fireAng)) < sol.tol * 0.95) {
+      // 模擬「我照這個動作移動」+「這發子彈（含反彈）」，會不會先打到自己
+      const tr = sim({ k: 0, t: turn, th: throttle }, true, true);
+      const st = startPt(C, me, fireAng);
+      const bp = predShot(rects, st.x, st.y, fireAng, C.spd, br, maxB, NR);
+      let safe = true;
+      for (let k = (st.c ? 4 : 1); k <= NR; k++) {
+        if (!bp.ok[k]) break;
+        const md = minDistLin(tr.px[k - 1], tr.py[k - 1], tr.px[k], tr.py[k], bp.xs[k - 1], bp.ys[k - 1], bp.xs[k], bp.ys[k]);
+        if (md < HITR + br + 3) { safe = false; break; }
+      }
+      fire = safe;
+    }
   }
 
-  MEM.px = me.x; MEM.py = me.y; MEM.pA = me.angle;
-  MEM.pThr = throttle; MEM.pTurn = turn; MEM.prevTick = tick;
-  MEM.pCtl = !dodging && !aiming && !!target;
-  MEM.pBullets = bullets.map(function (b) { return { x: b.x, y: b.y, owner: b.owner, bounces: b.bounces || 0 }; });
+  MEM.px = me.x; MEM.py = me.y; MEM.pThr = throttle; MEM.pTurn = turn; MEM.prev = tick;
+  MEM.ctl = !dodging;
+  if (fire) MEM.lastCh = charge;
 
-  return { turn: turn, throttle: throttle, fire: fire, charge: 1 };
+  return { turn: clamp(turn, -1, 1), throttle: clamp(throttle, -1, 1), fire: fire, charge: charge };
 }
 
 function fallbackAct(obs) {
@@ -3110,8 +3263,8 @@ function fallbackAct(obs) {
       const d = Math.hypot(f.x - me.x, f.y - me.y);
       if (d < dist) { dist = d; tg = f; }
     }
-    const diff = nrmA(Math.atan2(tg.y - me.y, tg.x - me.x) - me.angle);
-    return { turn: clampN(diff * 2.2, -1, 1), throttle: 0.6, fire: Math.abs(diff) < 0.15, charge: 0.8 };
+    const diff = nrm(Math.atan2(tg.y - me.y, tg.x - me.x) - me.angle);
+    return { turn: clamp(diff * 2.2, -1, 1), throttle: 0.4, fire: false, charge: 0.8 };
   } catch (e) {
     return idle;
   }
@@ -5707,6 +5860,7 @@ self.onmessage = function (e) {
 
   let gameMode = 'local';                    // 'local' | 'arena'
   let arenaCount = 6;                        // 選單上選的數量
+  let arenaLineup = [0, 1, 2, 3, 4, 5];      // 出戰模型 index
   let arenaMapIndex = 4;                     // 預設「經典大廳」11×7
   let arenaBots = [];
   let arenaActions = [];
@@ -5728,11 +5882,18 @@ self.onmessage = function (e) {
   let arenaSlotsEl, arenaCountBtnsEl, arenaMapSelectEl, arenaMsgEl;
   let arenaStartBtnEl, arenaBackBtnEl, arenaLegendEl, arenaMetaEl, arenaTimerEl;
   let arenaPauseBtnEl, arenaFullBtnEl, arenaBtnEl;
+  let duelSetupEl, duelAiSelEl, duelMapSelEl, duelStartBtnEl, duelBackBtnEl, duelMsgEl, duelBtnEl;
 
   function q(id) { return document.getElementById(id); }
 
+  function arenaSetTitle(text) {
+    if (!arenaHudEl) return;
+    const el = arenaHudEl.querySelector('.ah-left b');
+    if (el) el.textContent = text;
+  }
+
   function arenaAgent(i) {
-    if (gameMode === 'arena' && arenaBots[i]) return arenaBots[i];
+    if ((gameMode === 'arena' || gameMode === 'pve') && arenaBots[i]) return arenaBots[i];
     return PLAYERS[i] || PLAYERS[0];
   }
 
@@ -5906,6 +6067,7 @@ self.onmessage = function (e) {
     const tick = arena.aiTick;
 
     for (let i = 0; i < arena.count; i++) {
+      if (gameMode === 'pve' && i === 0) continue;
       const t = tanks[i], b = arenaBots[i];
       if (!t || !t.alive || !b || b.status === 'error') continue;
       const obs = arenaBuildObs(t);
@@ -5985,7 +6147,7 @@ self.onmessage = function (e) {
   }
 
   function arenaLoop(now) {
-    if (!arena.running || gameMode !== 'arena') { arena.raf = null; return; }
+    if (!arena.running || (gameMode !== 'arena' && gameMode !== 'pve')) { arena.raf = null; return; }
     if (!arena.paused && state === 'arena') {
       if (!arena.last) arena.last = now;
       let dt = (now - arena.last) / 1000;
@@ -6017,7 +6179,7 @@ self.onmessage = function (e) {
   }
 
   function updateArenaHud() {
-    if (!arenaHudEl || gameMode !== 'arena') return;
+    if (!arenaHudEl || (gameMode !== 'arena' && gameMode !== 'pve')) return;
     if (arenaMetaEl) arenaMetaEl.textContent = COLS + '×' + ROWS + ' / #' + arena.matchNo;
     if (arenaTimerEl) arenaTimerEl.textContent = arenaFormatTime(arena.time);
     if (arenaLegendEl) {
@@ -6099,11 +6261,11 @@ self.onmessage = function (e) {
     if (!arenaSlotsEl || arenaSlotsEl.dataset.built) return;
 
     arenaCountBtnsEl.innerHTML = '';
-    [2, 3, 4, 5, 6].forEach(function (n) {
+    ARENA_MODELS.forEach(function (m, i) {
       const b = document.createElement('button');
-      b.className = 'opt' + (n === arenaCount ? ' sel' : '');
-      b.dataset.n = n;
-      b.textContent = n + ' 台';
+      b.className = 'opt sel';
+      b.dataset.i = i;
+      b.innerHTML = '<i class="dot" style="background:' + m.color + '"></i>' + m.name;
       arenaCountBtnsEl.appendChild(b);
     });
 
@@ -6131,17 +6293,18 @@ self.onmessage = function (e) {
     });
 
     arenaSlotsEl.dataset.built = '1';
-    arenaApplyCount();
+    arenaApplyLineup();
   }
 
-  function arenaApplyCount() {
-    if (!arenaSlotsEl) return;
-    Array.from(arenaSlotsEl.children).forEach(function (el, i) {
-      el.style.display = i < arenaCount ? '' : 'none';
-    });
+  function arenaApplyLineup() {
     if (arenaCountBtnsEl) {
       Array.from(arenaCountBtnsEl.children).forEach(function (b) {
-        b.classList.toggle('sel', parseInt(b.dataset.n, 10) === arenaCount);
+        b.classList.toggle('sel', arenaLineup.indexOf(parseInt(b.dataset.i, 10)) !== -1);
+      });
+    }
+    if (arenaSlotsEl) {
+      Array.from(arenaSlotsEl.children).forEach(function (el, i) {
+        el.classList.toggle('off', arenaLineup.indexOf(i) === -1);
       });
     }
   }
@@ -6155,7 +6318,7 @@ self.onmessage = function (e) {
     arenaMsgEl.textContent = '';
     if (mainMenuEl) mainMenuEl.classList.add('hidden');
     arenaSetupEl.classList.remove('hidden');
-    arenaApplyCount();
+    arenaApplyLineup();
     if (arenaMapSelectEl) arenaMapSelectEl.value = String(arenaMapIndex);
     arenaSetupEl.scrollTop = 0;
   }
@@ -6166,12 +6329,18 @@ self.onmessage = function (e) {
   }
 
   function arenaStartFromSetup() {
-    const n = arenaCount;
+    const lineup = arenaLineup.slice().sort(function (a, b) { return a - b; });
+    if (lineup.length < 2) {
+      arenaMsgEl.textContent = '至少要選 2 台 AI 上場。';
+      return;
+    }
+    const n = lineup.length;
     const codes = [];
-    for (let i = 0; i < n; i++) {
-      const ta = arenaSlotsEl.querySelector('.bot-slot[data-i="' + i + '"] .bot-code');
+    for (let k = 0; k < n; k++) {
+      const idx = lineup[k];
+      const ta = arenaSlotsEl.querySelector('.bot-slot[data-i="' + idx + '"] .bot-code');
       if (!ta || !ta.value.trim()) {
-        arenaMsgEl.textContent = '第 ' + (i + 1) + ' 台 bot 的程式是空的。';
+        arenaMsgEl.textContent = ARENA_MODELS[idx].name + ' 的程式是空的。';
         return;
       }
       codes.push(ta.value);
@@ -6186,7 +6355,7 @@ self.onmessage = function (e) {
     const runners = [];
     let failed = null;
     for (let i = 0; i < n; i++) {
-      const model = ARENA_MODELS[i];
+      const model = ARENA_MODELS[lineup[i]];
       pending.push(arenaCreateRunner(codes[i]).then(function (runner) {
         runners.push(runner);
         return {
@@ -6228,6 +6397,8 @@ self.onmessage = function (e) {
       arenaHudEl.classList.remove('hidden');
       topEl.classList.add('hidden');
       document.body.classList.add('arena-mode');
+      document.body.classList.remove('pve-mode');
+      arenaSetTitle('AI 坦克激戰');
       hintEl.textContent = '電子鬥蛐蛐：AI 程式控制坦克｜Esc 回選單　P 暫停　R 重開　F 全屏';
       arenaBuildLegend();
       arenaStartRound();
@@ -6236,6 +6407,91 @@ self.onmessage = function (e) {
       arenaCleanupWorkers(arenaBots);
       arenaCleanupWorkers(runners);
       arenaMsgEl.textContent = '編譯失敗：' + (err && err.message ? err.message : err);
+    });
+  }
+
+
+  function arenaBuildDuelSetup() {
+    if (!duelAiSelEl) return;
+    duelAiSelEl.innerHTML = ARENA_MODELS.map(function (m, i) {
+      return '<option value="' + i + '">' + m.name + '</option>';
+    }).join('');
+    duelAiSelEl.value = '0';
+    if (duelMapSelEl) {
+      duelMapSelEl.innerHTML = MAPS.map(function (m, i) {
+        return '<option value="' + i + '">' + (m.random ? '🎲 ' : '') + m.name + '</option>';
+      }).join('');
+      duelMapSelEl.value = String(arenaMapIndex);
+    }
+  }
+
+  function duelOpenSetup() {
+    arenaBuildSetup();
+    arenaBuildDuelSetup();
+    if (duelMsgEl) duelMsgEl.textContent = '';
+    if (mainMenuEl) mainMenuEl.classList.add('hidden');
+    if (duelSetupEl) duelSetupEl.classList.remove('hidden');
+    if (duelSetupEl) duelSetupEl.scrollTop = 0;
+  }
+
+  function duelBackToMenu() {
+    if (duelSetupEl) duelSetupEl.classList.add('hidden');
+    if (mainMenuEl) mainMenuEl.classList.remove('hidden');
+  }
+
+  function duelStartFromSetup() {
+    const aiIndex = parseInt(duelAiSelEl.value, 10) || 0;
+    const mapIndex = parseInt(duelMapSelEl.value, 10) || 0;
+    const ta = arenaSlotsEl.querySelector('.bot-slot[data-i="' + aiIndex + '"] .bot-code');
+    if (!ta || !ta.value.trim()) {
+      duelMsgEl.textContent = ARENA_MODELS[aiIndex].name + ' 的程式是空的。';
+      return;
+    }
+    const code = ta.value;
+    const model = ARENA_MODELS[aiIndex];
+    duelMsgEl.textContent = '正在編譯 AI…';
+    duelStartBtnEl.disabled = true;
+    arenaCleanupWorkers(arenaBots);
+    arenaBots = [];
+
+    arenaCreateRunner(code).then(function (runner) {
+      duelStartBtnEl.disabled = false;
+      const player = {
+        name: '玩家', color: PLAYERS[0].color, dark: PLAYERS[0].dark, light: PLAYERS[0].light,
+        status: 'ready', type: 'player'
+      };
+      const ai = {
+        name: model.name, color: model.color, dark: model.dark, light: model.light,
+        style: model.style, code: code, status: 'ready', error: '',
+        type: runner.type, worker: runner.worker, tick: runner.tick
+      };
+      arenaBots = [player, ai];
+      if (ai.type === 'worker' && ai.worker) {
+        ai.worker.onmessage = function (ev) { arenaOnWorkerMessage(1, ev); };
+      }
+      arena.count = 2;
+      arena.mapIndex = mapIndex;
+      arenaMapIndex = mapIndex;
+      arena.prevSelMap = selMap;
+      arena.prevNPlayers = nPlayers;
+      gameMode = 'pve';
+      nPlayers = 2;
+      selMap = mapIndex;
+      if (duelSetupEl) duelSetupEl.classList.add('hidden');
+      if (mainMenuEl) mainMenuEl.classList.add('hidden');
+      arenaHudEl.classList.remove('hidden');
+      topEl.classList.add('hidden');
+      document.body.classList.add('arena-mode');
+      document.body.classList.add('pve-mode');
+      arenaSetTitle('玩家 vs AI');
+      hintEl.textContent = '玩家：W A S D 移動　Q 開火（按住蓄力，放開發射）｜Esc 回選單　P 暫停　R 重開　F 全屏';
+      arenaBuildLegend();
+      arenaStartRound();
+    }).catch(function (err) {
+      duelStartBtnEl.disabled = false;
+      arenaMsgEl.textContent = '編譯失敗：' + (err && err.message ? err.message : err);
+      if (duelMsgEl) duelMsgEl.textContent = '編譯失敗：' + (err && err.message ? err.message : err);
+      arenaCleanupWorkers(arenaBots);
     });
   }
 
@@ -6253,6 +6509,14 @@ self.onmessage = function (e) {
     scores = [0, 0, 0, 0, 0, 0];
 
     origNewRound();
+
+    if (gameMode === 'pve') {
+      const cx = COLS * S / 2, cy = ROWS * S / 2;
+      for (let i = 0; i < tanks.length; i++) {
+        const t = tanks[i];
+        t.angle = Math.atan2(cy - t.y, cx - t.x);
+      }
+    }
 
     state = 'arena';
     introTimer = 0;
@@ -6283,9 +6547,11 @@ self.onmessage = function (e) {
     arenaActions = [];
     arena.pending.clear();
     if (arenaSetupEl) arenaSetupEl.classList.add('hidden');
+    if (duelSetupEl) duelSetupEl.classList.add('hidden');
     if (arenaHudEl) arenaHudEl.classList.add('hidden');
     if (topEl) topEl.classList.remove('hidden');
     document.body.classList.remove('arena-mode');
+    document.body.classList.remove('pve-mode');
     if (hintEl) hintEl.innerHTML = localHint;
   }
 
@@ -6293,18 +6559,19 @@ self.onmessage = function (e) {
     if (arenaHudEl) arenaHudEl.classList.add('hidden');
     if (topEl) topEl.classList.remove('hidden');
     document.body.classList.remove('arena-mode');
+    document.body.classList.remove('pve-mode');
     if (hintEl) hintEl.innerHTML = localHint;
   }
 
   function arenaTogglePause() {
-    if (gameMode !== 'arena' || state !== 'arena') return;
+    if ((gameMode !== 'arena' && gameMode !== 'pve') || state !== 'arena') return;
     arena.paused = !arena.paused;
     arena.last = performance.now();
     updateArenaHud();
   }
 
   function arenaRestart() {
-    if (gameMode !== 'arena') return;
+    if (gameMode !== 'arena' && gameMode !== 'pve') return;
     arenaStartRound();
   }
 
@@ -6352,6 +6619,13 @@ self.onmessage = function (e) {
     arenaTimerEl = q('arenaTimer');
     arenaPauseBtnEl = q('arenaPauseBtn');
     arenaFullBtnEl = q('arenaFullBtn');
+    duelBtnEl = q('duelBtn');
+    duelSetupEl = q('duelSetup');
+    duelAiSelEl = q('duelAiSel');
+    duelMapSelEl = q('duelMapSel');
+    duelStartBtnEl = q('duelStartBtn');
+    duelBackBtnEl = q('duelBackBtn');
+    duelMsgEl = q('duelMsg');
     localHint = hintEl ? hintEl.innerHTML : '';
 
     window.addEventListener('error', function (e) { showArenaFatal(e.error || e.message); });
@@ -6388,19 +6662,34 @@ self.onmessage = function (e) {
     if (arenaBtnEl) arenaBtnEl.addEventListener('click', arenaOpenSetup);
     if (arenaBackBtnEl) arenaBackBtnEl.addEventListener('click', arenaBackToMenu);
     if (arenaStartBtnEl) arenaStartBtnEl.addEventListener('click', arenaStartFromSetup);
+    if (duelBtnEl) duelBtnEl.addEventListener('click', duelOpenSetup);
+    if (duelBackBtnEl) duelBackBtnEl.addEventListener('click', duelBackToMenu);
+    if (duelStartBtnEl) duelStartBtnEl.addEventListener('click', duelStartFromSetup);
     if (arenaCountBtnsEl) {
       arenaCountBtnsEl.addEventListener('click', function (e) {
         const b = e.target.closest('.opt');
         if (!b) return;
-        arenaCount = parseInt(b.dataset.n, 10) || 6;
-        arenaApplyCount();
+        const i = parseInt(b.dataset.i, 10);
+        const pos = arenaLineup.indexOf(i);
+        if (pos >= 0) {
+          if (arenaLineup.length <= 2) {
+            arenaMsgEl.textContent = '至少要選 2 台 AI 上場。';
+            return;
+          }
+          arenaLineup.splice(pos, 1);
+        } else {
+          arenaLineup.push(i);
+        }
+        arenaLineup.sort(function (a, b) { return a - b; });
+        arenaMsgEl.textContent = '';
+        arenaApplyLineup();
       });
     }
     if (arenaPauseBtnEl) arenaPauseBtnEl.addEventListener('click', arenaTogglePause);
     if (arenaFullBtnEl) arenaFullBtnEl.addEventListener('click', arenaFullscreen);
 
     window.addEventListener('keydown', function (e) {
-      if (gameMode !== 'arena' || state !== 'arena') return;
+      if ((gameMode !== 'arena' && gameMode !== 'pve') || state !== 'arena') return;
       if (e.code === 'Escape') { e.preventDefault(); toMenu(); }
       else if (e.code === 'KeyP') { e.preventDefault(); arenaTogglePause(); }
       else if (e.code === 'KeyR') { e.preventDefault(); arenaRestart(); }
@@ -6425,7 +6714,8 @@ self.onmessage = function (e) {
 
   // 1) 坦克由 bot 動作控制
   updateTank = function (t, dt) {
-    if (gameMode !== 'arena') return origUpdateTank(t, dt);
+    if (gameMode === 'pve' && t.id === 0) return origUpdateTank(t, dt);
+    if (gameMode !== 'arena' && gameMode !== 'pve') return origUpdateTank(t, dt);
     if (!t.alive) return;
     const a = arenaActions[t.id] || neutral();
     const turn = Math.max(-1, Math.min(1, Number(a.turn) || 0));
@@ -6455,7 +6745,7 @@ self.onmessage = function (e) {
     const vw = Math.min(window.innerWidth, sw);
     const vh = Math.min(window.innerHeight, sh);
     const availW = Math.max(300, vw - 28);
-    const availH = Math.max(240, vh - (gameMode === 'arena' ? 190 : 150));
+    const availH = Math.max(240, vh - ((gameMode === 'arena' || gameMode === 'pve') ? 190 : 150));
     const k = Math.min(availW / canvas.width, availH / canvas.height, 1.25);
     const w = Math.floor(canvas.width * k), h = Math.floor(canvas.height * k);
     canvas.style.width = w + 'px';
@@ -6475,7 +6765,7 @@ self.onmessage = function (e) {
   render = function () {
     const restore = [];
     try {
-      if (gameMode === 'arena' && state === 'arena' && arena.prevTanks) {
+      if ((gameMode === 'arena' || gameMode === 'pve') && state === 'arena' && arena.prevTanks) {
         let alpha = (arena.paused || arena.waiting) ? 1 : (arena.acc / ARENA_TICK);
         alpha = Math.max(0, Math.min(1, alpha));
         if (alpha < 1) {
@@ -6519,7 +6809,7 @@ self.onmessage = function (e) {
 
   // 2) 擊毀與爆炸使用 bot 的顏色與名稱
   killTank = function (t, b, weapon) {
-    if (gameMode !== 'arena') return origKillTank(t, b, weapon);
+    if (gameMode !== 'arena' && gameMode !== 'pve') return origKillTank(t, b, weapon);
     t.alive = false; t.charging = false; t.item = null; t.missile = null;
     explodeTank(t);
     const victim = arenaAgent(t.id);
@@ -6533,7 +6823,7 @@ self.onmessage = function (e) {
   };
 
   explodeTank = function (t) {
-    if (gameMode !== 'arena') return origExplodeTank(t);
+    if (gameMode !== 'arena' && gameMode !== 'pve') return origExplodeTank(t);
     const p = arenaAgent(t.id);
     spawnParticles(t.x, t.y, 40, [p.color, p.dark, p.light, '#ff9a1f', '#e63b1f'], 60, 300, 0.4, 1.0, 5, 2.2);
     spawnParticles(t.x, t.y, 14, ['#333', '#555', '#777'], 15, 100, 0.8, 1.6, 7, 1.2);
@@ -6546,7 +6836,7 @@ self.onmessage = function (e) {
 
   // 3) 坦克上方顯示模型名稱
   drawTank = function (t) {
-    if (gameMode !== 'arena') return origDrawTank(t);
+    if (gameMode !== 'arena' && gameMode !== 'pve') return origDrawTank(t);
     const p = arenaAgent(t.id);
     ctx.save();
     ctx.translate(t.x, t.y);
@@ -6568,7 +6858,7 @@ self.onmessage = function (e) {
 
   // 4) 競技場 HUD：底部分數列改由頂部圖例負責
   updateHud = function () {
-    if (gameMode !== 'arena') return origUpdateHud();
+    if (gameMode !== 'arena' && gameMode !== 'pve') return origUpdateHud();
     mapNameEl.textContent = '';
     scoresEl.innerHTML = '';
     itemHudEls = [];
@@ -6578,7 +6868,7 @@ self.onmessage = function (e) {
 
   // 5) 結算畫面
   showResult = function () {
-    if (gameMode !== 'arena') return origShowResult();
+    if (gameMode !== 'arena' && gameMode !== 'pve') return origShowResult();
     state = 'over';
     arena.running = false;
     if (arena.waiting) {
@@ -6608,7 +6898,7 @@ self.onmessage = function (e) {
 
   // 6) 競技場先關閉道具，先跑經典子彈模式
   updateItems = function (dt) {
-    if (gameMode === 'arena') return;
+    if (gameMode === 'arena' || gameMode === 'pve') return;
     return origUpdateItems(dt);
   };
 
@@ -6621,7 +6911,7 @@ self.onmessage = function (e) {
 
   // 8) 回合 / 開局 / 回選單
   newRound = function () {
-    if (gameMode === 'arena') return arenaStartRound();
+    if (gameMode === 'arena' || gameMode === 'pve') return arenaStartRound();
     return origNewRound();
   };
 
@@ -6635,7 +6925,7 @@ self.onmessage = function (e) {
   };
 
   toMenu = function () {
-    if (gameMode === 'arena') {
+    if (gameMode === 'arena' || gameMode === 'pve') {
       arenaTeardown();
       gameMode = 'local';
       nPlayers = arenaLocalNPlayers();
@@ -6649,6 +6939,7 @@ self.onmessage = function (e) {
   // 初始化
   arenaBindEvents();
   arenaBuildSetup();
+  arenaBuildDuelSetup();
   try { fit(); } catch (e) {}
 })();
 
