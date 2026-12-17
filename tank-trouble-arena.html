@@ -1983,7 +1983,8 @@ requestAnimationFrame(frame);
 (function () {
   'use strict';
 
-  const ARENA_TICK = 1 / 30;                 // 競技場固定步長
+  const ARENA_TICK = 1 / 60;                 // 物理/渲染 60Hz
+  const ARENA_AI_DIV = 2;                    // 每 2 個物理 tick 做一次 AI 決策（AI 30Hz，保留原 bot 的 tick 設定）
   const ARENA_MAX_TIME = 120;                // 兩分鐘未分勝負 → 本局作廢
   const ARENA_DEEPSEEK_CODE = `// DeepSeek · Arena bot
 // 每台坦克由 decide(obs) 控制；只使用 obs 提供的資料。
@@ -4932,7 +4933,8 @@ self.onmessage = function (e) {
 
   const arena = {
     running: false, paused: false, waiting: false,
-    tick: 0, time: 0, acc: 0, last: 0, raf: null,
+    tick: 0, simTick: 0, aiTick: 0, time: 0, acc: 0, last: 0, raf: null,
+    prevTanks: null, prevBullets: null,
     timeoutId: null, pending: new Set(), responses: {},
     matchNo: 0, count: 6, mapIndex: 4, prevSelMap: null, prevNPlayers: 2
   };
@@ -5063,7 +5065,7 @@ self.onmessage = function (e) {
     const m = ev.data;
     if (!m) return;
     if (m.type === 'action') {
-      if (!arena.waiting || !arena.pending.has(i) || m.tick !== arena.tick) return;
+      if (!arena.waiting || !arena.pending.has(i) || m.tick !== arena.aiTick) return;
       arena.responses[i] = arenaNormAction(m.action);
       arena.pending.delete(i);
       if (arena.pending.size === 0) arenaApplyPending();
@@ -5085,7 +5087,7 @@ self.onmessage = function (e) {
       };
     }
     return {
-      tick: arena.tick,
+      tick: arena.aiTick,
       time: arena.time,
       me: tankObs(t),
       tanks: tanks.map(tankObs),
@@ -5117,7 +5119,7 @@ self.onmessage = function (e) {
     arena.waiting = true;
     arena.responses = {};
     arena.pending = new Set();
-    const tick = arena.tick;
+    const tick = arena.aiTick;
 
     for (let i = 0; i < arena.count; i++) {
       const t = tanks[i], b = arenaBots[i];
@@ -5150,6 +5152,41 @@ self.onmessage = function (e) {
     }, 45);
   }
 
+  function arenaSnapshotPrev() {
+    arena.prevTanks = new Map();
+    for (let i = 0; i < tanks.length; i++) {
+      const t = tanks[i];
+      arena.prevTanks.set(t.id, { x: t.x, y: t.y, angle: t.angle });
+    }
+    arena.prevBullets = new Map();
+    for (let i = 0; i < bullets.length; i++) {
+      const b = bullets[i];
+      arena.prevBullets.set(b, { x: b.x, y: b.y });
+    }
+  }
+
+  function arenaStepPhysics() {
+    if (!arena.running || state !== 'arena') return;
+    arenaSnapshotPrev();
+    state = 'playing';
+    updateWorld(ARENA_TICK);
+    if (state === 'playing') state = 'arena';
+    arena.simTick++;
+    arena.time += ARENA_TICK;
+
+    if (arena.time >= ARENA_MAX_TIME && state === 'arena') {
+      roundOver = { winner: -1, timer: 0, timeout: true };
+      showResult();
+      return;
+    }
+    updateArenaHud();
+  }
+
+  function arenaApplyHeld() {
+    if (!arena.running || arena.waiting || state !== 'arena') return;
+    arenaStepPhysics();
+  }
+
   function arenaApplyPending() {
     if (!arena.waiting) return;
     arena.waiting = false;
@@ -5159,20 +5196,8 @@ self.onmessage = function (e) {
     for (let i = 0; i < arena.count; i++) {
       arenaActions[i] = arena.responses[i] || neutral();
     }
-
-    state = 'playing';
-    updateWorld(ARENA_TICK);
-    if (state === 'playing') state = 'arena';
-
-    arena.tick++;
-    arena.time += ARENA_TICK;
-
-    if (arena.time >= ARENA_MAX_TIME && state === 'arena') {
-      roundOver = { winner: -1, timer: 0, timeout: true };
-      showResult();
-      return;
-    }
-    updateArenaHud();
+    arena.aiTick++;
+    arenaStepPhysics();
   }
 
   function arenaLoop(now) {
@@ -5184,7 +5209,8 @@ self.onmessage = function (e) {
       arena.acc += Math.min(dt, 0.1);
       if (arena.acc >= ARENA_TICK && !arena.waiting) {
         arena.acc = Math.max(0, arena.acc - ARENA_TICK);
-        arenaRequestStep();
+        if (arena.simTick % ARENA_AI_DIV === 0) arenaRequestStep();
+        else arenaApplyHeld();
       }
     } else {
       arena.last = now;
@@ -5449,7 +5475,10 @@ self.onmessage = function (e) {
     canvas.style.cursor = 'default';
     arenaActions = [];
     for (let i = 0; i < arena.count; i++) arenaActions.push(neutral());
+    arenaSnapshotPrev();
     arena.tick = 0;
+    arena.simTick = 0;
+    arena.aiTick = 0;
     arena.time = 0;
     arena.acc = 0;
     arena.last = performance.now();
@@ -5652,8 +5681,39 @@ self.onmessage = function (e) {
   window.removeEventListener('resize', origFit);
   window.addEventListener('resize', fit);
 
+  function arenaAngleLerp(a, b, t) {
+    let d = a - b;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return b + d * t;
+  }
+
   render = function () {
-    try { return origRender(); }
+    const restore = [];
+    try {
+      if (gameMode === 'arena' && state === 'arena' && arena.prevTanks) {
+        let alpha = (arena.paused || arena.waiting) ? 1 : (arena.acc / ARENA_TICK);
+        alpha = Math.max(0, Math.min(1, alpha));
+        if (alpha < 1) {
+          for (let i = 0; i < tanks.length; i++) {
+            const t = tanks[i], p = arena.prevTanks.get(t.id);
+            if (!p) continue;
+            restore.push({ t: t, x: t.x, y: t.y, angle: t.angle });
+            t.x = p.x + (t.x - p.x) * alpha;
+            t.y = p.y + (t.y - p.y) * alpha;
+            t.angle = arenaAngleLerp(t.angle, p.angle, alpha);
+          }
+          for (let i = 0; i < bullets.length; i++) {
+            const b = bullets[i], p = arena.prevBullets.get(b);
+            if (!p) continue;
+            restore.push({ b: b, x: b.x, y: b.y });
+            b.x = p.x + (b.x - p.x) * alpha;
+            b.y = p.y + (b.y - p.y) * alpha;
+          }
+        }
+      }
+      return origRender();
+    }
     catch (err) {
       showArenaFatal(err);
       try {
@@ -5663,6 +5723,13 @@ self.onmessage = function (e) {
         ctx.fillStyle = '#c0392b'; ctx.font = 'bold 18px sans-serif'; ctx.textAlign = 'center';
         ctx.fillText('畫面繪製錯誤，請重新整理', canvas.width / 2, 60);
       } catch (e2) {}
+    }
+    finally {
+      for (let i = 0; i < restore.length; i++) {
+        const r = restore[i];
+        if (r.t) { r.t.x = r.x; r.t.y = r.y; r.t.angle = r.angle; }
+        else if (r.b) { r.b.x = r.x; r.b.y = r.y; }
+      }
     }
   };
 
