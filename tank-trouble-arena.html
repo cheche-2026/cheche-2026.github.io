@@ -1995,6 +1995,9 @@ const TICK = 1 / 30;
 const TANK_R = 13;
 const HIT_R = 12;
 const BULLET_R = 4;
+const TURN_SPEED = 3.5;
+const FWD_SPEED = 140;
+const BACK_RATIO = 0.7;
 
 let lastTick = -1;
 let lastTanks = {};
@@ -2008,6 +2011,7 @@ let backoffUntil = 0;
 let backoffDir = 1;
 let lastTurn = 0;
 let lastThrottle = 0;
+let targetId = -1;
 
 function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 function angleDiff(a, b) {
@@ -2133,11 +2137,11 @@ function bulletThreat(obs, me) {
     const b = obs.bullets[i];
     if (b.owner === me.id && b.age < 0.25 && b.bounces === 0) continue;
     const dx0 = b.x - me.x, dy0 = b.y - me.y;
-    if (dx0 * dx0 + dy0 * dy0 > 380 * 380) continue;
+    if (dx0 * dx0 + dy0 * dy0 > 760 * 760) continue;
 
     let x = b.x, y = b.y, vx = b.vx, vy = b.vy;
-    let closest = 9, tClosest = 0;
-    for (let s = 0; s < 45; s++) {
+    let closest = 9, tClosest = 0, closeX = x, closeY = y;
+    for (let s = 0; s < 70; s++) {
       const nx = x + vx * dt, ny = y + vy * dt;
       const wx = pointHitsWall(nx, y, BULLET_R, obs.map.walls);
       const wy = pointHitsWall(x, ny, BULLET_R, obs.map.walls);
@@ -2153,11 +2157,11 @@ function bulletThreat(obs, me) {
 
       const ddx = me.x - x, ddy = me.y - y;
       const dd = Math.hypot(ddx, ddy);
-      if (dd < closest) { closest = dd; tClosest = s * dt; }
+      if (dd < closest) { closest = dd; tClosest = s * dt; closeX = x; closeY = y; }
       if (dd < HIT_R + BULLET_R + 4) break;
     }
     if (closest < 28) {
-      const dx = me.x - x, dy = me.y - y;
+      const dx = me.x - closeX, dy = me.y - closeY;
       const dd = Math.hypot(dx, dy) || 1;
       const weight = (1 - Math.min(1, tClosest / 0.7)) * (1 - Math.min(1, closest / 35));
       ax += (dx / dd) * weight;
@@ -2213,6 +2217,83 @@ function resolveHeading(desired, me, obs) {
   return { heading: me.angle + wallSide * 1.2, blocked: true, both: true };
 }
 
+
+function predictBulletPaths(obs, me) {
+  const preds = [];
+  const dt = 0.015, N = 45, walls = obs.map.walls;
+  for (let i = 0; i < obs.bullets.length; i++) {
+    const b = obs.bullets[i];
+    if (b.owner === me.id && b.age < 0.25 && b.bounces === 0) continue;
+    let x = b.x, y = b.y, vx = b.vx, vy = b.vy, dead = false;
+    const xs = [x], ys = [y], ok = [true];
+    const r = b.r || BULLET_R;
+    for (let k = 1; k <= N; k++) {
+      for (let sub = 0; sub < 2 && !dead; sub++) {
+        const h = dt / 2;
+        const nx = x + vx * h, ny = y + vy * h;
+        const wx = pointHitsWall(nx, y, r, walls);
+        const wy = pointHitsWall(x, ny, r, walls);
+        if (wx) {
+          if (wx.type === 2) { dead = true; break; }
+          vx = -vx;
+        } else x = nx;
+        if (wy) {
+          if (wy.type === 2) { dead = true; break; }
+          vy = -vy;
+        } else y = ny;
+        if (!wx && !wy) { x = nx; y = ny; }
+      }
+      xs.push(x); ys.push(y); ok.push(!dead);
+    }
+    preds.push({ xs: xs, ys: ys, ok: ok, r: r });
+  }
+  return preds;
+}
+
+function planDodge(obs, me, preds, fallbackTurn, fallbackThrottle, desired) {
+  const dt = 0.015, N = 45, walls = obs.map.walls;
+  const cands = [{ t: fallbackTurn, th: fallbackThrottle }];
+  const turns = [-1, -0.55, 0, 0.55, 1];
+  const ths = [-1, -0.5, 0, 0.5, 1];
+  for (let i = 0; i < turns.length; i++) {
+    for (let j = 0; j < ths.length; j++) {
+      cands.push({ t: turns[i], th: ths[j] });
+    }
+  }
+  let best = null, bestPen = Infinity;
+  for (let ci = 0; ci < cands.length; ci++) {
+    const c = cands[ci];
+    let x = me.x, y = me.y, a = me.angle, pen = 0, hit = false;
+    for (let k = 1; k <= N; k++) {
+      a += c.t * TURN_SPEED * dt;
+      const move = c.th * (c.th >= 0 ? FWD_SPEED : FWD_SPEED * BACK_RATIO) * dt;
+      const nx = x + Math.cos(a) * move, ny = y + Math.sin(a) * move;
+      if (move !== 0 && pointHitsWall(nx, ny, TANK_R + 2, walls)) {
+        pen += 160;
+      } else { x = nx; y = ny; }
+
+      for (let p = 0; p < preds.length; p++) {
+        const pr = preds[p];
+        if (!pr.ok[k]) continue;
+        const d = Math.hypot(x - pr.xs[k], y - pr.ys[k]);
+        const thr = TANK_R + pr.r + 4;
+        if (d < thr) { pen += 12000; hit = true; break; }
+        if (d < thr + 14) pen += (thr + 14 - d) * 6;
+      }
+      if (hit) break;
+      for (let e = 0; e < obs.tanks.length; e++) {
+        const t = obs.tanks[e];
+        if (!t.alive || t.id === me.id) continue;
+        if (Math.hypot(x - t.x, y - t.y) < TANK_R * 2 + 8) pen += 60;
+      }
+    }
+    pen += Math.abs(angleDiff(a, desired)) * 8;
+    if (c.th === 0) pen += 12;
+    if (pen < bestPen) { bestPen = pen; best = c; }
+  }
+  return best;
+}
+
 function resetMemory(obs) {
   lastTick = obs.tick;
   lastTanks = {};
@@ -2226,6 +2307,7 @@ function resetMemory(obs) {
   backoffDir = 1;
   lastTurn = 0;
   lastThrottle = 0;
+  targetId = -1;
 }
 
 function decide(obs) {
@@ -2256,10 +2338,11 @@ function decide(obs) {
     const f = foes[i];
     const d = dist(me, f);
     const los = segmentClear(me.x, me.y, f.x, f.y, obs.map.walls, 2);
-    const score = d + (los ? 0 : 260);
+    const score = d + (los ? 0 : 260) - (f.id === targetId ? 65 : 0);
     if (score < bestScore) { bestScore = score; target = f; }
   }
 
+  targetId = target.id;
   const los = segmentClear(me.x, me.y, target.x, target.y, obs.map.walls, 2);
   const distToTarget = dist(me, target);
   const aim = leadAim(obs, me, target);
@@ -2343,6 +2426,13 @@ function decide(obs) {
   let throttleOut;
   if (threat.danger || backoffUntil > obs.tick) throttleOut = throttle;
   else throttleOut = lastThrottle + clamp(throttle - lastThrottle, -0.25, 0.25);
+
+  // 子彈危險時，用 25 種動作做 0.675 秒 rollout，選最安全的一組
+  if (threat.danger) {
+    const preds = predictBulletPaths(obs, me);
+    const plan = planDodge(obs, me, preds, turn, throttleOut, desired);
+    if (plan) { turn = plan.t; throttleOut = plan.th; }
+  }
 
   // 開火：對得起目標才射
   let fire = false;
@@ -3036,30 +3126,67 @@ function decide(obs) {
   }
 }
 `,
-    1: `let mem = {
+    1: `/**
+ * Bot Name: Gemini Tank Bot V3
+ * Author: Gemini
+ * Description: 電子鬥蛐蛐 AI 坦克大亂鬥 v3 升級版
+ * Features:
+ *  - 牆邊狀態機 (run / wallFollow / backoff) 與 wallSide 記憶鎖定
+ *  - 多點前方探測 (25/45/65px) 與平滑比例控制
+ *  - 子彈反彈軌跡預測 (含自身子彈) 與 25 種候選動作 Rollout 避險
+ *  - 目標黏著性、安全垂直 Strafe 與開火防自殺反彈檢查
+ */
+
+let mem = {
   lastTick: -1,
-  lastX: 0,
-  lastY: 0,
+  anchorTick: 0,
   anchorX: 0,
   anchorY: 0,
-  anchorTick: 0,
-  unstuckUntil: 0,
-  unstuckTurn: 1,
-  unstuckThrottle: -1,
+  mode: "run",
+  modeTicks: 0,
+  wallSide: 1,
+  wallSideHold: 0,
+  consecBackoff: 0,
+  lastTurn: 0,
+  lastThrottle: 0,
   targetId: null,
-  cachedPath: null,
+  targetHold: 0,
+  strafeDir: 1,
+  strafeHold: 0,
+  cachedWp: null,
   cachedGoalKey: "",
-  cachedPathTick: -999
+  cachedWpTick: -999
 };
+
+function resetMem(tick, x, y) {
+  mem.lastTick = tick;
+  mem.anchorTick = tick;
+  mem.anchorX = x;
+  mem.anchorY = y;
+  mem.mode = "run";
+  mem.modeTicks = 0;
+  mem.wallSide = 1;
+  mem.wallSideHold = 0;
+  mem.consecBackoff = 0;
+  mem.lastTurn = 0;
+  mem.lastThrottle = 0;
+  mem.targetId = null;
+  mem.targetHold = 0;
+  mem.strafeDir = 1;
+  mem.strafeHold = 0;
+  mem.cachedWp = null;
+  mem.cachedGoalKey = "";
+  mem.cachedWpTick = -999;
+}
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
 
 function normAngle(a) {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
-}
-
-function clamp(v, lo, hi) {
-  return v < lo ? lo : v > hi ? hi : v;
 }
 
 function pointToSegmentDistSq(px, py, ax, ay, bx, by) {
@@ -3087,7 +3214,6 @@ function segmentHitsWall(ax, ay, bx, by, walls, pad, allowBrick) {
     const minY = w.y - pad;
     const maxY = w.y + w.h + pad;
 
-    // Liang-Barsky slab intersection
     let t0 = 0;
     let t1 = 1;
     const dx = bx - ax;
@@ -3129,21 +3255,178 @@ function segmentHitsWall(ax, ay, bx, by, walls, pad, allowBrick) {
   return false;
 }
 
+function raycastWallDist(ox, oy, dx, dy, maxDist, walls, pad) {
+  let best = maxDist;
+  if (!walls || !walls.length) return best;
+  const ex = ox + dx * maxDist;
+  const ey = oy + dy * maxDist;
+  const vx = ex - ox;
+  const vy = ey - oy;
+
+  for (let i = 0; i < walls.length; i++) {
+    const w = walls[i];
+    const minX = w.x - pad;
+    const maxX = w.x + w.w + pad;
+    const minY = w.y - pad;
+    const maxY = w.y + w.h + pad;
+
+    let t0 = 0;
+    let t1 = 1;
+    let hit = true;
+    const checks = [
+      [-vx, ox - minX],
+      [vx, maxX - ox],
+      [-vy, oy - minY],
+      [vy, maxY - oy]
+    ];
+    for (let c = 0; c < 4; c++) {
+      const p = checks[c][0];
+      const q = checks[c][1];
+      if (Math.abs(p) < 1e-8) {
+        if (q < 0) {
+          hit = false;
+          break;
+        }
+      } else {
+        const r = q / p;
+        if (p < 0) {
+          if (r > t1) {
+            hit = false;
+            break;
+          }
+          if (r > t0) t0 = r;
+        } else {
+          if (r < t0) {
+            hit = false;
+            break;
+          }
+          if (r < t1) t1 = r;
+        }
+      }
+    }
+    if (hit && t0 <= t1) {
+      const d = t0 * maxDist;
+      if (d < best) best = d;
+    }
+  }
+  return best;
+}
+
+function predictBulletSegments(bx, by, vx, vy, maxBounces, horizon, walls, r) {
+  const segs = [];
+  let cx = bx;
+  let cy = by;
+  let cvx = vx;
+  let cvy = vy;
+  let rem = horizon;
+  let bounces = maxBounces;
+
+  for (let iter = 0; iter < 4 && rem > 1e-3; iter++) {
+    const speed = Math.hypot(cvx, cvy);
+    if (speed < 1e-3) break;
+    const maxDist = speed * rem;
+    const dirX = cvx / speed;
+    const dirY = cvy / speed;
+
+    let bestT = 1.0001;
+    let hitNormalX = 0;
+    let hitNormalY = 0;
+
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      const minX = w.x - r;
+      const maxX = w.x + w.w + r;
+      const minY = w.y - r;
+      const maxY = w.y + w.h + r;
+
+      const dx = dirX * maxDist;
+      const dy = dirY * maxDist;
+      let t0 = 0;
+      let t1 = 1;
+      let nx = 0;
+      let ny = 0;
+      let hit = true;
+
+      const checks = [
+        [-dx, cx - minX, -1, 0],
+        [dx, maxX - cx, 1, 0],
+        [-dy, cy - minY, 0, -1],
+        [dy, maxY - cy, 0, 1]
+      ];
+      for (let c = 0; c < 4; c++) {
+        const p = checks[c][0];
+        const q = checks[c][1];
+        if (Math.abs(p) < 1e-8) {
+          if (q < 0) {
+            hit = false;
+            break;
+          }
+        } else {
+          const ratio = q / p;
+          if (p < 0) {
+            if (ratio > t1) {
+              hit = false;
+              break;
+            }
+            if (ratio > t0) {
+              t0 = ratio;
+              nx = checks[c][2];
+              ny = checks[c][3];
+            }
+          } else {
+            if (ratio < t0) {
+              hit = false;
+              break;
+            }
+            if (ratio < t1) t1 = ratio;
+          }
+        }
+      }
+      if (hit && t0 >= 0 && t0 <= bestT && (nx !== 0 || ny !== 0)) {
+        bestT = t0;
+        hitNormalX = nx;
+        hitNormalY = ny;
+      }
+    }
+
+    if (bestT <= 1.0) {
+      const dist = maxDist * bestT;
+      const dt = dist / speed;
+      const ex = cx + dirX * dist;
+      const ey = cy + dirY * dist;
+      segs.push({ x1: cx, y1: cy, x2: ex, y2: ey, t0: horizon - rem, t1: horizon - rem + dt });
+      rem -= dt;
+      if (bounces <= 0) break;
+      bounces--;
+      if (hitNormalX !== 0) cvx = -cvx;
+      if (hitNormalY !== 0) cvy = -cvy;
+      cx = ex + hitNormalX * 1.2;
+      cy = ey + hitNormalY * 1.2;
+    } else {
+      const ex = cx + dirX * maxDist;
+      const ey = cy + dirY * maxDist;
+      segs.push({ x1: cx, y1: cy, x2: ex, y2: ey, t0: horizon - rem, t1: horizon });
+      break;
+    }
+  }
+  return segs;
+}
+
 function buildGrid(map, walls, tankRadius) {
   const cols = (map && map.cols) || 11;
   const rows = (map && map.rows) || 7;
   const cell = (map && map.cell) || 48;
   const blocked = new Uint8Array(cols * rows);
   const brickCost = new Float32Array(cols * rows);
-  const pad = Math.max(4, tankRadius * 0.72);
+  const pad = Math.max(4, tankRadius * 0.7);
 
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const cx = (c + 0.5) * cell;
       const cy = (r + 0.5) * cell;
-      const half = cell * 0.46;
+      const half = cell * 0.45;
       const idx = r * cols + c;
-      for (let i = 0; i < (walls ? walls.length : 0); i++) {
+      for (let i = 0; i < walls.length; i++) {
         const w = walls[i];
         const minX = w.x - pad;
         const maxX = w.x + w.w + pad;
@@ -3183,19 +3466,16 @@ function findNextWaypoint(startX, startY, goalX, goalY, grid, bullets) {
     prev[i] = -1;
   }
 
-  // Add bullet proximity penalty on cells
   const bulletPenalty = new Float32Array(total);
-  if (bullets && bullets.length) {
-    for (let b = 0; b < bullets.length; b++) {
-      const bul = bullets[b];
-      for (let step = 1; step <= 6; step++) {
-        const px = bul.x + bul.vx * (step * 0.08);
-        const py = bul.y + bul.vy * (step * 0.08);
-        const bc = Math.floor(px / cell);
-        const br = Math.floor(py / cell);
-        if (bc >= 0 && bc < cols && br >= 0 && br < rows) {
-          bulletPenalty[br * cols + bc] += 4.5 / step;
-        }
+  for (let b = 0; b < bullets.length; b++) {
+    const bul = bullets[b];
+    for (let step = 1; step <= 5; step++) {
+      const px = bul.x + (bul.vx || 0) * (step * 0.08);
+      const py = bul.y + (bul.vy || 0) * (step * 0.08);
+      const bc = Math.floor(px / cell);
+      const br = Math.floor(py / cell);
+      if (bc >= 0 && bc < cols && br >= 0 && br < rows) {
+        bulletPenalty[br * cols + bc] += 4.0 / step;
       }
     }
   }
@@ -3204,7 +3484,6 @@ function findNextWaypoint(startX, startY, goalX, goalY, grid, bullets) {
   const queue = [startIdx];
 
   while (queue.length > 0) {
-    // Pick lowest f-score node
     let bestPos = 0;
     let bestScore = dist[queue[0]] + Math.hypot(gc - (queue[0] % cols), gr - Math.floor(queue[0] / cols));
     for (let i = 1; i < queue.length; i++) {
@@ -3226,28 +3505,20 @@ function findNextWaypoint(startX, startY, goalX, goalY, grid, bullets) {
     const cc = cur % cols;
     const cr = Math.floor(cur / cols);
     const dirs = [
-      [1, 0, 1],
-      [-1, 0, 1],
-      [0, 1, 1],
-      [0, -1, 1],
-      [1, 1, 1.414],
-      [1, -1, 1.414],
-      [-1, 1, 1.414],
-      [-1, -1, 1.414]
+      [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
+      [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414]
     ];
 
-    for (let d = 0; d < dirs.length; d++) {
+    for (let d = 0; d < 8; d++) {
       const nc = cc + dirs[d][0];
       const nr = cr + dirs[d][1];
       if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
       const nIdx = nr * cols + nc;
       if (blocked[nIdx] || visited[nIdx]) continue;
-      // Prevent corner cutting through blocked orthogonal neighbors
       if (dirs[d][0] !== 0 && dirs[d][1] !== 0) {
         if (blocked[cr * cols + nc] || blocked[nr * cols + cc]) continue;
       }
-      const stepCost = dirs[d][2] + brickCost[nIdx] + bulletPenalty[nIdx];
-      const nd = dist[cur] + stepCost;
+      const nd = dist[cur] + dirs[d][2] + brickCost[nIdx] + bulletPenalty[nIdx];
       if (nd < dist[nIdx]) {
         dist[nIdx] = nd;
         prev[nIdx] = cur;
@@ -3256,8 +3527,8 @@ function findNextWaypoint(startX, startY, goalX, goalY, grid, bullets) {
     }
   }
 
+  let trace = goalIdx;
   if (prev[goalIdx] === -1 && startIdx !== goalIdx) {
-    // Fallback to closest visited cell toward goal
     let bestFallback = startIdx;
     let bestH = Math.hypot(gc - sc, gr - sr);
     for (let i = 0; i < total; i++) {
@@ -3270,719 +3541,1001 @@ function findNextWaypoint(startX, startY, goalX, goalY, grid, bullets) {
         bestFallback = i;
       }
     }
-    if (bestFallback === startIdx) return { x: goalX, y: goalY };
-    let trace = bestFallback;
-    while (prev[trace] !== -1 && prev[trace] !== startIdx) {
-      trace = prev[trace];
-    }
-    return {
-      x: ((trace % cols) + 0.5) * cell,
-      y: (Math.floor(trace / cols) + 0.5) * cell
-    };
+    trace = bestFallback;
   }
 
-  let trace = goalIdx;
   while (prev[trace] !== -1 && prev[trace] !== startIdx) {
     trace = prev[trace];
   }
-  if (trace === goalIdx) return { x: goalX, y: goalY };
+  if (trace === startIdx) return { x: goalX, y: goalY };
   return {
     x: ((trace % cols) + 0.5) * cell,
     y: (Math.floor(trace / cols) + 0.5) * cell
   };
 }
 
-function computeDodgeVector(me, bullets, tankRadius, walls) {
-  if (!bullets || !bullets.length) return null;
-  let dodgeX = 0;
-  let dodgeY = 0;
-  let maxThreat = 0;
-
-  for (let i = 0; i < bullets.length; i++) {
-    const b = bullets[i];
-    const vx = b.vx || 0;
-    const vy = b.vy || 0;
-    const speed = Math.hypot(vx, vy);
-    if (speed < 1) continue;
-
-    // Ignore very fresh own bullets
-    if (b.owner === me.id && (b.age || 0) < 0.15) continue;
-
-    const horizon = 0.75;
-    const endX = b.x + vx * horizon;
-    const endY = b.y + vy * horizon;
-    const distSq = pointToSegmentDistSq(me.x, me.y, b.x, b.y, endX, endY);
-    const safeR = tankRadius + (b.r || 4) + 18;
-
-    if (distSq < safeR * safeR) {
-      const dist = Math.sqrt(distSq);
-      // Vector from bullet ray to tank
-      const toMeX = me.x - b.x;
-      const toMeY = me.y - b.y;
-      const proj = clamp((toMeX * vx + toMeY * vy) / (speed * speed), 0, horizon);
-      const closestX = b.x + vx * proj;
-      const closestY = b.y + vy * proj;
-
-      let awayX = me.x - closestX;
-      let awayY = me.y - closestY;
-      let awayLen = Math.hypot(awayX, awayY);
-
-      // If nearly colinear, pick perpendicular to velocity
-      if (awayLen < 1e-4) {
-        const perp1x = -vy / speed;
-        const perp1y = vx / speed;
-        const w1 = segmentHitsWall(me.x, me.y, me.x + perp1x * 36, me.y + perp1y * 36, walls, tankRadius * 0.6, false);
-        if (!w1) {
-          awayX = perp1x;
-          awayY = perp1y;
-        } else {
-          awayX = vy / speed;
-          awayY = -vx / speed;
-        }
-        awayLen = 1;
-      } else {
-        awayX /= awayLen;
-        awayY /= awayLen;
-      }
-
-      const timeFactor = clamp(1 - proj / horizon, 0.25, 1.0);
-      const proxFactor = clamp(1 - dist / safeR, 0.1, 1.0);
-      const weight = timeFactor * proxFactor * 2.5;
-
-      // Check if dodge direction hits a wall immediately
-      if (!segmentHitsWall(me.x, me.y, me.x + awayX * 26, me.y + awayY * 26, walls, tankRadius * 0.65, false)) {
-        dodgeX += awayX * weight;
-        dodgeY += awayY * weight;
-        if (weight > maxThreat) maxThreat = weight;
-      } else {
-        // Try opposite perpendicular
-        const altX = -awayX;
-        const altY = -awayY;
-        if (!segmentHitsWall(me.x, me.y, me.x + altX * 26, me.y + altY * 26, walls, tankRadius * 0.65, false)) {
-          dodgeX += altX * weight * 0.85;
-          dodgeY += altY * weight * 0.85;
-          if (weight * 0.85 > maxThreat) maxThreat = weight * 0.85;
-        }
+function isImmediateDanger(me, bulletSegs, tankRadius) {
+  const safeR = tankRadius + 18;
+  const safeRSq = safeR * safeR;
+  for (let i = 0; i < bulletSegs.length; i++) {
+    const segs = bulletSegs[i];
+    for (let j = 0; j < segs.length; j++) {
+      const s = segs[j];
+      if (s.t0 > 0.55) break;
+      if (pointToSegmentDistSq(me.x, me.y, s.x1, s.y1, s.x2, s.y2) < safeRSq) {
+        return true;
       }
     }
-  }
-
-  if (maxThreat < 0.22) return null;
-  const len = Math.hypot(dodgeX, dodgeY);
-  if (len < 1e-5) return null;
-  return { x: dodgeX / len, y: dodgeY / len, urgency: clamp(maxThreat, 0, 1) };
-}
-
-function decide(obs) {
-  const neutral = { turn: 0, throttle: 0, fire: false, charge: 0.55 };
-  if (!obs || !obs.me || !obs.me.alive) return neutral;
-
-  const me = obs.me;
-  const tick = typeof obs.tick === "number" ? obs.tick : mem.lastTick + 1;
-  if (tick < mem.lastTick) {
-    mem.anchorTick = tick;
-    mem.anchorX = me.x;
-    mem.anchorY = me.y;
-    mem.unstuckUntil = 0;
-    mem.targetId = null;
-    mem.cachedPath = null;
-  }
-
-  const walls = (obs.map && obs.map.walls) || [];
-  const bullets = Array.isArray(obs.bullets) ? obs.bullets : [];
-  const tanks = Array.isArray(obs.tanks) ? obs.tanks : [];
-  const tankRadius = (obs.config && (obs.config.tankRadius || obs.config.radius)) || 14;
-
-  if (tick === 0 || mem.anchorTick === 0) {
-    mem.anchorTick = tick;
-    mem.anchorX = me.x;
-    mem.anchorY = me.y;
-  }
-
-  // Stuck detection every 12 ticks
-  if (tick - mem.anchorTick >= 12) {
-    const moved = Math.hypot(me.x - mem.anchorX, me.y - mem.anchorY);
-    if (moved < 6 && tick >= mem.unstuckUntil) {
-      mem.unstuckUntil = tick + 10;
-      mem.unstuckTurn = mem.unstuckTurn > 0 ? -1 : 1;
-      mem.unstuckThrottle = -0.8;
-    }
-    mem.anchorTick = tick;
-    mem.anchorX = me.x;
-    mem.anchorY = me.y;
-  }
-
-  mem.lastTick = tick;
-  mem.lastX = me.x;
-  mem.lastY = me.y;
-
-  const foes = tanks.filter(t => t && t.alive && t.id !== me.id);
-  const grid = buildGrid(obs.map, walls, tankRadius);
-  const dodge = computeDodgeVector(me, bullets, tankRadius, walls);
-
-  // Pick best target considering distance, stickiness, and open line of sight
-  let target = null;
-  if (foes.length > 0) {
-    let bestScore = Infinity;
-    for (let i = 0; i < foes.length; i++) {
-      const f = foes[i];
-      const d = Math.hypot(f.x - me.x, f.y - me.y);
-      const clearLine = !segmentHitsWall(me.x, me.y, f.x, f.y, walls, (obs.config && obs.config.bulletRadius) || 3, false);
-      let score = d;
-      if (!clearLine) score += 140;
-      if (f.id === mem.targetId) score -= 55;
-      // Avoid chasing targets right inside a dense bullet storm
-      if (score < bestScore) {
-        bestScore = score;
-        target = f;
-      }
-    }
-    mem.targetId = target ? target.id : null;
-  } else {
-    mem.targetId = null;
-  }
-
-  // Determine movement goal
-  let moveX = me.x;
-  let moveY = me.y;
-  let hasMoveGoal = false;
-
-  if (dodge && dodge.urgency > 0.45) {
-    moveX = me.x + dodge.x * 80;
-    moveY = me.y + dodge.y * 80;
-    hasMoveGoal = true;
-  } else if (target) {
-    const distToTarget = Math.hypot(target.x - me.x, target.y - me.y);
-    const clearLine = !segmentHitsWall(me.x, me.y, target.x, target.y, walls, 4, false);
-    // Keep medium spacing (~130-220px) when clear LOS, otherwise navigate closer
-    if (clearLine && distToTarget > 120 && distToTarget < 240) {
-      // Strafe perpendicular to target line to avoid being a sitting duck
-      const dx = target.x - me.x;
-      const dy = target.y - me.y;
-      const len = Math.max(1, Math.hypot(dx, dy));
-      const strafeDir = ((Math.floor(tick / 45) % 2) === 0) ? 1 : -1;
-      moveX = me.x + (-dy / len) * 65 * strafeDir;
-      moveY = me.y + (dx / len) * 65 * strafeDir;
-      hasMoveGoal = true;
-    } else {
-      const wp = findNextWaypoint(me.x, me.y, target.x, target.y, grid, bullets);
-      moveX = wp.x;
-      moveY = wp.y;
-      hasMoveGoal = true;
-    }
-  } else {
-    // Patrol toward map center if no foes
-    const centerX = ((obs.map && obs.map.cols) || 11) * ((obs.map && obs.map.cell) || 48) * 0.5;
-    const centerY = ((obs.map && obs.map.rows) || 7) * ((obs.map && obs.map.cell) || 48) * 0.5;
-    if (Math.hypot(centerX - me.x, centerY - me.y) > 40) {
-      const wp = findNextWaypoint(me.x, me.y, centerX, centerY, grid, bullets);
-      moveX = wp.x;
-      moveY = wp.y;
-      hasMoveGoal = true;
-    }
-  }
-
-  // Aiming logic: aim at target if available, else face movement direction
-  let desiredAngle = me.angle;
-  let aimDiff = 0;
-  let canShootTarget = false;
-
-  if (target) {
-    // Simple lead estimate
-    const dist = Math.hypot(target.x - me.x, target.y - me.y);
-    const estBulletSpeed = 260 + (0.65 * 140);
-    const travelTime = clamp(dist / estBulletSpeed, 0, 0.8);
-    const predX = target.x + (target.vx || 0) * travelTime * 0.45;
-    const predY = target.y + (target.vy || 0) * travelTime * 0.45;
-
-    const aimAngle = Math.atan2(predY - me.y, predX - me.x);
-    aimDiff = normAngle(aimAngle - me.angle);
-
-    const wallBetween = segmentHitsWall(
-      me.x,
-      me.y,
-      target.x,
-      target.y,
-      walls,
-      (obs.config && obs.config.bulletRadius) || 3,
-      false
-    );
-    const muzzleBlocked = segmentHitsWall(
-      me.x,
-      me.y,
-      me.x + Math.cos(me.angle) * (tankRadius + 14),
-      me.y + Math.sin(me.angle) * (tankRadius + 14),
-      walls,
-      2,
-      false
-    );
-
-    canShootTarget = !wallBetween && !muzzleBlocked && dist < 460;
-    if (canShootTarget || Math.abs(aimDiff) < 0.7) {
-      desiredAngle = aimAngle;
-    } else if (hasMoveGoal) {
-      desiredAngle = Math.atan2(moveY - me.y, moveX - me.x);
-    }
-  } else if (hasMoveGoal) {
-    desiredAngle = Math.atan2(moveY - me.y, moveX - me.x);
-  }
-
-  let turn = 0;
-  let throttle = 0;
-
-  if (tick < mem.unstuckUntil) {
-    turn = mem.unstuckTurn;
-    throttle = mem.unstuckThrottle;
-  } else {
-    const moveAngle = hasMoveGoal ? Math.atan2(moveY - me.y, moveX - me.x) : desiredAngle;
-    const moveDiff = normAngle(moveAngle - me.angle);
-    const primaryAngleDiff = target && canShootTarget ? aimDiff : moveDiff;
-
-    turn = clamp(primaryAngleDiff * 2.6, -1, 1);
-
-    if (hasMoveGoal) {
-      // If facing roughly toward moveAngle, go forward; if backwards and dodging, reverse
-      if (Math.abs(moveDiff) < Math.PI * 0.55) {
-        throttle = dodge ? 1.0 : clamp(1.0 - Math.abs(moveDiff) * 0.5, 0.35, 1.0);
-      } else if (Math.abs(moveDiff) > Math.PI * 0.78 && dodge) {
-        throttle = -0.85;
-      } else {
-        throttle = 0.25;
-      }
-
-      // Avoid driving straight into an immediate steel wall in front
-      const lookX = me.x + Math.cos(me.angle) * (throttle >= 0 ? 1 : -1) * (tankRadius + 12);
-      const lookY = me.y + Math.sin(me.angle) * (throttle >= 0 ? 1 : -1) * (tankRadius + 12);
-      if (segmentHitsWall(me.x, me.y, lookX, lookY, walls, 2, false)) {
-        throttle = throttle >= 0 ? -0.5 : 0.5;
-        turn = turn >= 0 ? 0.9 : -0.9;
-      }
-    }
-  }
-
-  const cooldownReady = (me.cooldown || 0) <= 0.02;
-  const maxBullets = (obs.config && obs.config.maxBullets) || 5;
-  const hasAmmoSlot = (me.bullets || 0) < maxBullets;
-  const fire = Boolean(
-    target &&
-    canShootTarget &&
-    cooldownReady &&
-    hasAmmoSlot &&
-    Math.abs(aimDiff) < 0.14
-  );
-
-  return {
-    turn: clamp(turn, -1, 1),
-    throttle: clamp(throttle, -1, 1),
-    fire,
-    charge: 0.65
-  };
-}
-`,
-    2: `let __tankMem = {
-  tick: -1, history: Object.create(null),
-  lastX: null, lastY: null, lastThrottle: 0, lastTurn: 0,
-  stuckCount: 0, wallSide: 1, mode: "run", modeTicks: 0,
-  heading: null, runReverse: false, backoffTicks: 0,
-  backoffHeading: 0, targetId: null
-};
-
-function __clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
-function __len(x, y) { return Math.hypot(x, y); }
-function __unit(x, y) {
-  const d = __len(x, y);
-  return d < 1e-6 ? {x:0,y:0} : {x:x/d,y:y/d};
-}
-function __angleDiff(a, b) {
-  let d = (a-b) % (Math.PI*2);
-  if (d > Math.PI) d -= Math.PI*2;
-  if (d < -Math.PI) d += Math.PI*2;
-  return d;
-}
-function __insideRect(x,y,w,p) {
-  return x>=w.x-p && x<=w.x+w.w+p && y>=w.y-p && y<=w.y+w.h+p;
-}
-function __segmentRect(x1,y1,x2,y2,r,p) {
-  const l=r.x-p, rr=r.x+r.w+p, t=r.y-p, bb=r.y+r.h+p;
-  const dx=x2-x1, dy=y2-y1;
-  let a=0, b=1;
-  function clip(q,s) {
-    if (Math.abs(q)<1e-7) return s>=0;
-    const v=s/q;
-    if(q<0){if(v>b)return false;if(v>a)a=v;}
-    else {if(v<a)return false;if(v<b)b=v;}
-    return true;
-  }
-  return clip(-dx,x1-l)&&clip(dx,rr-x1)&&clip(-dy,y1-t)&&clip(dy,bb-y1)&&a<=b;
-}
-function __blocked(x1,y1,x2,y2,walls,p) {
-  for(const w of walls) {
-    if(__insideRect(x1,y1,w,p)) {
-      if(!__insideRect(x2,y2,w,p)) continue;
-      return true;
-    }
-    if(__segmentRect(x1,y1,x2,y2,w,p)) return true;
   }
   return false;
 }
-function __rectDistance(x,y,w) {
-  const cx=__clamp(x,w.x,w.x+w.w), cy=__clamp(y,w.y,w.y+w.h);
-  const dx=x-cx, dy=y-cy;
-  if(dx!==0||dy!==0) return __len(dx,dy);
-  return -Math.min(x-w.x,w.x+w.w-x,y-w.y,w.y+w.h-y);
+
+function evalActionRollout(me, turn, throttle, bulletSegs, walls, tankRadius, prefAngle, hasGoal) {
+  const maxTurnRate = 3.0;
+  const maxSpeed = 140;
+  const dt = 0.08;
+  const steps = 7;
+
+  let x = me.x;
+  let y = me.y;
+  let ang = me.angle;
+  let score = 0;
+  let hitWall = false;
+
+  for (let step = 1; step <= steps; step++) {
+    ang = normAngle(ang + turn * maxTurnRate * dt);
+    const nx = x + Math.cos(ang) * throttle * maxSpeed * dt;
+    const ny = y + Math.sin(ang) * throttle * maxSpeed * dt;
+
+    if (segmentHitsWall(x, y, nx, ny, walls, tankRadius * 0.85, false)) {
+      hitWall = true;
+      score += 180 / step;
+      break;
+    }
+    x = nx;
+    y = ny;
+
+    const tNow = step * dt;
+    for (let i = 0; i < bulletSegs.length; i++) {
+      const segs = bulletSegs[i];
+      for (let j = 0; j < segs.length; j++) {
+        const s = segs[j];
+        if (tNow < s.t0 - 0.1 || tNow > s.t1 + 0.1) continue;
+        const dSq = pointToSegmentDistSq(x, y, s.x1, s.y1, s.x2, s.y2);
+        const safeR = tankRadius + 16;
+        if (dSq < safeR * safeR) {
+          const d = Math.sqrt(dSq);
+          const prox = clamp(1 - d / safeR, 0.05, 1);
+          score += (520 * prox * prox) / (0.4 + tNow);
+        }
+      }
+    }
+  }
+
+  // Prefer keeping moving instead of sitting still
+  if (Math.abs(throttle) < 0.15) score += 28;
+  // Slightly prefer moving forward over reversing
+  if (throttle < 0) score += 10;
+  // Tie-breaker toward preferred goal direction
+  if (hasGoal && !hitWall) {
+    const moveAngle = Math.atan2(y - me.y, x - me.x);
+    const diff = Math.abs(normAngle(moveAngle - prefAngle));
+    score += diff * 8;
+  }
+  return score;
 }
-function __clearance(x,y,walls,W,H) {
+
+function decide(obs) {
+  const neutral = { turn: 0, throttle: 0, fire: false, charge: 0.6 };
+  try {
+    if (!obs || !obs.me || !obs.me.alive) return neutral;
+
+    const me = obs.me;
+    const tick = typeof obs.tick === "number" ? obs.tick : mem.lastTick + 1;
+    if (tick === 0 || tick < mem.lastTick) {
+      resetMem(tick, me.x, me.y);
+    }
+
+    const walls = (obs.map && Array.isArray(obs.map.walls)) ? obs.map.walls : [];
+    const bullets = Array.isArray(obs.bullets) ? obs.bullets : [];
+    const tanks = Array.isArray(obs.tanks) ? obs.tanks : [];
+    const tankRadius = (obs.config && (obs.config.tankRadius || obs.config.radius)) || 14;
+    const bulletRadius = (obs.config && obs.config.bulletRadius) || 4;
+    const maxBounces = (obs.config && (obs.config.maxBounces || obs.config.bounces)) || 3;
+
+    if (mem.wallSideHold > 0) mem.wallSideHold--;
+    if (mem.targetHold > 0) mem.targetHold--;
+    if (mem.strafeHold > 0) mem.strafeHold--;
+    mem.modeTicks++;
+
+    // Multi-point front and side probes
+    const safeDist = tankRadius + 8;
+    const cosA = Math.cos(me.angle);
+    const sinA = Math.sin(me.angle);
+    const f25 = segmentHitsWall(me.x, me.y, me.x + cosA * 25, me.y + sinA * 25, walls, safeDist * 0.45, false);
+    const f45 = segmentHitsWall(me.x, me.y, me.x + cosA * 45, me.y + sinA * 45, walls, safeDist * 0.45, false);
+    const f65 = segmentHitsWall(me.x, me.y, me.x + cosA * 65, me.y + sinA * 65, walls, safeDist * 0.45, false);
+
+    const leftAng = me.angle - Math.PI * 0.42;
+    const rightAng = me.angle + Math.PI * 0.42;
+    const leftClear = raycastWallDist(me.x, me.y, Math.cos(leftAng), Math.sin(leftAng), 80, walls, safeDist * 0.4);
+    const rightClear = raycastWallDist(me.x, me.y, Math.cos(rightAng), Math.sin(rightAng), 80, walls, safeDist * 0.4);
+
+    // Stuck detection -> enter backoff state machine (18-24 AI ticks)
+    if (tick - mem.anchorTick >= 16) {
+      const moved = Math.hypot(me.x - mem.anchorX, me.y - mem.anchorY);
+      if (moved < 8 && mem.mode !== "backoff") {
+        mem.mode = "backoff";
+        mem.modeTicks = 0;
+        mem.consecBackoff++;
+        if (mem.consecBackoff >= 2) {
+          mem.wallSide = -mem.wallSide;
+          mem.wallSideHold = 22;
+          mem.consecBackoff = 0;
+        }
+      } else if (moved >= 18) {
+        mem.consecBackoff = 0;
+      }
+      mem.anchorTick = tick;
+      mem.anchorX = me.x;
+      mem.anchorY = me.y;
+    }
+
+    // Update wall state machine
+    if (mem.mode === "backoff") {
+      if (mem.modeTicks >= 20) {
+        mem.mode = "wallFollow";
+        mem.modeTicks = 0;
+        if (mem.wallSideHold <= 0) {
+          mem.wallSide = rightClear >= leftClear ? 1 : -1;
+          mem.wallSideHold = 22;
+        }
+      }
+    } else if (mem.mode === "wallFollow") {
+      if (!f45 && !f25 && mem.modeTicks >= 16) {
+        mem.mode = "run";
+        mem.modeTicks = 0;
+      } else if (f25 && leftClear < tankRadius + 14 && rightClear < tankRadius + 14) {
+        mem.mode = "backoff";
+        mem.modeTicks = 0;
+        mem.consecBackoff++;
+        if (mem.consecBackoff >= 2) {
+          mem.wallSide = -mem.wallSide;
+          mem.wallSideHold = 22;
+          mem.consecBackoff = 0;
+        }
+      }
+    } else {
+      if (f25 || (f45 && f65)) {
+        if (leftClear < tankRadius + 12 && rightClear < tankRadius + 12) {
+          mem.mode = "backoff";
+          mem.modeTicks = 0;
+          mem.consecBackoff++;
+          if (mem.consecBackoff >= 2) {
+            mem.wallSide = -mem.wallSide;
+            mem.wallSideHold = 22;
+            mem.consecBackoff = 0;
+          }
+        } else {
+          mem.mode = "wallFollow";
+          mem.modeTicks = 0;
+          if (mem.wallSideHold <= 0) {
+            mem.wallSide = rightClear >= leftClear ? 1 : -1;
+            mem.wallSideHold = 22;
+          }
+        }
+      }
+    }
+
+    mem.lastTick = tick;
+
+    // Predict all active bullets (including own bounced bullets)
+    const bulletSegs = [];
+    for (let i = 0; i < bullets.length; i++) {
+      const b = bullets[i];
+      if (!b) continue;
+      if (b.owner === me.id && (b.age || 0) < 0.2 && (b.bounces || 0) === 0) continue;
+      const vx = b.vx || 0;
+      const vy = b.vy || 0;
+      if (Math.hypot(vx, vy) < 1) continue;
+      const remBounces = Math.max(0, maxBounces - (b.bounces || 0));
+      bulletSegs.push(predictBulletSegments(b.x, b.y, vx, vy, remBounces, 0.85, walls, bulletRadius));
+    }
+
+    // Sticky target selection
+    const foes = [];
+    for (let i = 0; i < tanks.length; i++) {
+      const t = tanks[i];
+      if (t && t.alive && t.id !== me.id) foes.push(t);
+    }
+
+    let currentTarget = null;
+    if (mem.targetId !== null) {
+      for (let i = 0; i < foes.length; i++) {
+        if (foes[i].id === mem.targetId) {
+          currentTarget = foes[i];
+          break;
+        }
+      }
+    }
+
+    let bestFoe = null;
+    let bestFoeScore = Infinity;
+    for (let i = 0; i < foes.length; i++) {
+      const f = foes[i];
+      const d = Math.hypot(f.x - me.x, f.y - me.y);
+      const clearLOS = !segmentHitsWall(me.x, me.y, f.x, f.y, walls, bulletRadius, false);
+      let s = d + (clearLOS ? 0 : 150);
+      if (f.id === mem.targetId) s -= 80;
+      if (s < bestFoeScore) {
+        bestFoeScore = s;
+        bestFoe = f;
+      }
+    }
+
+    if (!currentTarget || (mem.targetHold <= 0 && bestFoe && bestFoe.id !== currentTarget.id)) {
+      currentTarget = bestFoe;
+      mem.targetId = currentTarget ? currentTarget.id : null;
+      mem.targetHold = 18;
+    }
+
+    // Navigation goal
+    const mapCols = (obs.map && obs.map.cols) || 11;
+    const mapRows = (obs.map && obs.map.rows) || 7;
+    const mapCell = (obs.map && obs.map.cell) || 48;
+    let moveX = me.x;
+    let moveY = me.y;
+    let hasGoal = false;
+
+    if (currentTarget) {
+      const dist = Math.hypot(currentTarget.x - me.x, currentTarget.y - me.y);
+      const clearLOS = !segmentHitsWall(me.x, me.y, currentTarget.x, currentTarget.y, walls, 4, false);
+      if (clearLOS && dist > 110 && dist < 240) {
+        const dx = currentTarget.x - me.x;
+        const dy = currentTarget.y - me.y;
+        const len = Math.max(1, Math.hypot(dx, dy));
+        if (mem.strafeHold <= 0) {
+          const sx1 = -dy / len;
+          const sy1 = dx / len;
+          const sx2 = dy / len;
+          const sy2 = -dx / len;
+          const d1 = raycastWallDist(me.x, me.y, sx1, sy1, 70, walls, safeDist * 0.4);
+          const d2 = raycastWallDist(me.x, me.y, sx2, sy2, 70, walls, safeDist * 0.4);
+          mem.strafeDir = d1 >= d2 ? 1 : -1;
+          mem.strafeHold = 20;
+        }
+        moveX = me.x + (-dy / len) * 65 * mem.strafeDir;
+        moveY = me.y + (dx / len) * 65 * mem.strafeDir;
+        hasGoal = true;
+      } else {
+        const gKey = Math.floor(currentTarget.x / mapCell) + "," + Math.floor(currentTarget.y / mapCell);
+        if (!mem.cachedWp || mem.cachedGoalKey !== gKey || tick - mem.cachedWpTick >= 8) {
+          const grid = buildGrid(obs.map, walls, tankRadius);
+          mem.cachedWp = findNextWaypoint(me.x, me.y, currentTarget.x, currentTarget.y, grid, bullets);
+          mem.cachedGoalKey = gKey;
+          mem.cachedWpTick = tick;
+        }
+        moveX = mem.cachedWp.x;
+        moveY = mem.cachedWp.y;
+        hasGoal = true;
+      }
+    } else {
+      const cx = mapCols * mapCell * 0.5;
+      const cy = mapRows * mapCell * 0.5;
+      if (Math.hypot(cx - me.x, cy - me.y) > 40) {
+        const grid = buildGrid(obs.map, walls, tankRadius);
+        const wp = findNextWaypoint(me.x, me.y, cx, cy, grid, bullets);
+        moveX = wp.x;
+        moveY = wp.y;
+        hasGoal = true;
+      }
+    }
+
+    const prefAngle = hasGoal ? Math.atan2(moveY - me.y, moveX - me.x) : me.angle;
+    const dangerNow = isImmediateDanger(me, bulletSegs, tankRadius);
+
+    let turnTarget = 0;
+    let throttleTarget = 0.65;
+
+    if (dangerNow) {
+      // Evaluate 25 (turn, throttle) candidates with rollout simulation
+      const turns = [-1, -0.5, 0, 0.5, 1];
+      const throttles = [-0.8, -0.3, 0.2, 0.65, 1.0];
+      let bestScore = Infinity;
+      let bestT = 0;
+      let bestTh = 0.6;
+      for (let ti = 0; ti < turns.length; ti++) {
+        for (let thi = 0; thi < throttles.length; thi++) {
+          const t = turns[ti];
+          const th = throttles[thi];
+          const sc = evalActionRollout(me, t, th, bulletSegs, walls, tankRadius, prefAngle, hasGoal);
+          if (sc < bestScore) {
+            bestScore = sc;
+            bestT = t;
+            bestTh = th;
+          }
+        }
+      }
+      turnTarget = bestT;
+      throttleTarget = bestTh;
+      mem.lastTurn = turnTarget;
+      mem.lastThrottle = throttleTarget;
+    } else if (mem.mode === "backoff") {
+      turnTarget = mem.wallSide * 0.72;
+      throttleTarget = -0.65;
+      mem.lastTurn = mem.lastTurn * 0.35 + turnTarget * 0.65;
+      mem.lastThrottle = mem.lastThrottle * 0.35 + throttleTarget * 0.65;
+    } else if (mem.mode === "wallFollow") {
+      turnTarget = mem.wallSide * 0.85;
+      throttleTarget = f25 ? 0.35 : 0.55;
+      mem.lastTurn = mem.lastTurn * 0.4 + turnTarget * 0.6;
+      mem.lastThrottle = mem.lastThrottle * 0.4 + throttleTarget * 0.6;
+    } else {
+      const moveDiff = normAngle(prefAngle - me.angle);
+      turnTarget = clamp(moveDiff * 2.2, -1, 1);
+      if (f45 || Math.abs(moveDiff) > 0.7) {
+        throttleTarget = 0.5;
+      } else if (f65) {
+        throttleTarget = 0.65;
+      } else {
+        throttleTarget = 0.9;
+      }
+      mem.lastTurn = mem.lastTurn * 0.45 + turnTarget * 0.55;
+      mem.lastThrottle = mem.lastThrottle * 0.45 + throttleTarget * 0.55;
+    }
+
+    // Firing & self-ricochet safety check
+    let fire = false;
+    const charge = 0.65;
+    const cooldownReady = (me.cooldown || 0) <= 0.02;
+    const maxBullets = (obs.config && obs.config.maxBullets) || 5;
+    const hasAmmo = (me.bullets || 0) < maxBullets;
+
+    if (currentTarget && cooldownReady && hasAmmo) {
+      const dist = Math.hypot(currentTarget.x - me.x, currentTarget.y - me.y);
+      const estSpeed = 260 + charge * 140;
+      const tFlight = clamp(dist / estSpeed, 0, 0.85);
+      const predX = currentTarget.x + (currentTarget.vx || 0) * tFlight * 0.45;
+      const predY = currentTarget.y + (currentTarget.vy || 0) * tFlight * 0.45;
+      const aimAngle = Math.atan2(predY - me.y, predX - me.x);
+      const aimDiff = normAngle(aimAngle - me.angle);
+
+      const wallBetween = segmentHitsWall(me.x, me.y, currentTarget.x, currentTarget.y, walls, bulletRadius, false);
+      const muzzleBlocked = segmentHitsWall(
+        me.x, me.y,
+        me.x + cosA * (tankRadius + 14),
+        me.y + sinA * (tankRadius + 14),
+        walls, 2, false
+      );
+
+      if (!wallBetween && !muzzleBlocked && dist < 460 && Math.abs(aimDiff) < 0.16) {
+        // Check if our own shot would ricochet back onto us
+        const sx = me.x + cosA * (tankRadius + bulletRadius + 4);
+        const sy = me.y + sinA * (tankRadius + bulletRadius + 4);
+        const svx = cosA * estSpeed;
+        const svy = sinA * estSpeed;
+        const selfSegs = predictBulletSegments(sx, sy, svx, svy, maxBounces, 1.0, walls, bulletRadius);
+        let selfHit = false;
+        const selfR = tankRadius + bulletRadius + 10;
+        const selfRSq = selfR * selfR;
+        for (let i = 0; i < selfSegs.length; i++) {
+          const s = selfSegs[i];
+          if (i === 0 && s.t0 < 0.08) continue;
+          if (pointToSegmentDistSq(me.x, me.y, s.x1, s.y1, s.x2, s.y2) < selfRSq) {
+            selfHit = true;
+            break;
+          }
+        }
+        if (!selfHit) fire = true;
+      }
+    }
+
+    return {
+      turn: clamp(mem.lastTurn, -1, 1),
+      throttle: clamp(mem.lastThrottle, -1, 1),
+      fire,
+      charge
+    };
+  } catch (e) {
+    return neutral;
+  }
+}`,
+    2: `// ============================================================
+// 電子鬥蛐蛐 AI 坦克大亂鬥 V3
+// 作者／模型：ChatGPT GPT-6
+// 核心：持久牆邊狀態機、候選動作 rollout、反彈彈道預測、黏著目標
+// API：decide(obs) -> { turn, throttle, fire, charge }
+// ============================================================
+
+let __gpt6v3 = {
+  tick: -1, mode: "run", wallSide: 1, wallLock: 0,
+  runTicks: 0, wallTicks: 0, backoffTicks: 0, backoffCount: 0,
+  heading: 0, backoffHeading: 0, stuckTicks: 0,
+  lastX: null, lastY: null, lastThrottle: 0, lastTurn: 0,
+  targetId: null, tracks: Object.create(null),
+  lastFireTick: -999, sideFlipLock: 0, lastProgress: 0
+};
+
+function __v3clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function __v3len(x, y) { return Math.hypot(x, y); }
+function __v3norm(a) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+function __v3diff(a, b) { return __v3norm(a - b); }
+function __v3unit(x, y) {
+  const d = Math.hypot(x, y);
+  return d > 1e-7 ? {x:x/d, y:y/d} : {x:0, y:0};
+}
+function __v3rectDist(x, y, r) {
+  const cx = __v3clamp(x, r.x, r.x+r.w);
+  const cy = __v3clamp(y, r.y, r.y+r.h);
+  const dx=x-cx, dy=y-cy;
+  if (dx || dy) return Math.hypot(dx,dy);
+  return -Math.min(x-r.x, r.x+r.w-x, y-r.y, r.y+r.h-y);
+}
+function __v3inside(x,y,r,p) {
+  return x>=r.x-p && x<=r.x+r.w+p && y>=r.y-p && y<=r.y+r.h+p;
+}
+function __v3segRect(ax,ay,bx,by,r,p) {
+  const l=r.x-p, rr=r.x+r.w+p, t=r.y-p, bb=r.y+r.h+p;
+  const dx=bx-ax, dy=by-ay;
+  let lo=0, hi=1;
+  const clip=(q,s)=>{
+    if(Math.abs(q)<1e-8) return s>=0;
+    const z=s/q;
+    if(q<0){if(z>hi)return false;if(z>lo)lo=z;}
+    else {if(z<lo)return false;if(z<hi)hi=z;}
+    return true;
+  };
+  return clip(-dx,ax-l)&&clip(dx,rr-ax)&&clip(-dy,ay-t)&&clip(dy,bb-ay)&&lo<=hi;
+}
+function __v3blocked(ax,ay,bx,by,walls,p) {
+  for(let i=0;i<walls.length;i++){
+    const w=walls[i];
+    if(__v3inside(ax,ay,w,p)){
+      if(__v3inside(bx,by,w,p)) return true;
+      continue;
+    }
+    if(__v3segRect(ax,ay,bx,by,w,p)) return true;
+  }
+  return false;
+}
+function __v3clearance(x,y,walls,W,H) {
   let d=Infinity;
-  for(const w of walls) d=Math.min(d,__rectDistance(x,y,w));
+  for(let i=0;i<walls.length;i++) d=Math.min(d,__v3rectDist(x,y,walls[i]));
   if(Number.isFinite(W)) d=Math.min(d,x,W-x);
   if(Number.isFinite(H)) d=Math.min(d,y,H-y);
   return d;
 }
-function __wallForce(x,y,walls,cell) {
-  let fx=0,fy=0; const range=cell*.85;
-  for(const w of walls) {
-    const cx=__clamp(x,w.x,w.x+w.w), cy=__clamp(y,w.y,w.y+w.h);
-    let dx=x-cx,dy=y-cy,d=__len(dx,dy);
-    if(d<1e-4) {
-      const a=[{d:x-w.x,x:-1,y:0},{d:w.x+w.w-x,x:1,y:0},
-        {d:y-w.y,x:0,y:-1},{d:w.y+w.h-y,x:0,y:1}].sort((a,b)=>a.d-b.d)[0];
-      dx=a.x;dy=a.y;d=0;
-    }
-    if(d<range) {
-      const u=__unit(dx,dy),s=1.8*((range-d)/range)**2;
-      fx+=u.x*s;fy+=u.y*s;
-    }
-  }
-  return {x:fx,y:fy};
-}
-function __edgeForce(x,y,W,H,cell) {
-  let fx=0,fy=0;const r=cell*.8;
-  if(Number.isFinite(W)){if(x<r)fx+=1.7*(1-x/r);else if(W-x<r)fx-=1.7*(1-(W-x)/r);}
-  if(Number.isFinite(H)){if(y<r)fy+=1.7*(1-y/r);else if(H-y<r)fy-=1.7*(1-(H-y)/r);}
-  return {x:fx,y:fy};
-}
-function __bulletForce(me,bullets,walls,cell) {
-  let fx=0,fy=0;
-  for(const b of bullets) {
-    if(b.owner===me.id||![b.x,b.y,b.vx,b.vy].every(Number.isFinite))continue;
-    const vv=b.vx*b.vx+b.vy*b.vy;if(vv<1e-4)continue;
-    let t=((me.x-b.x)*b.vx+(me.y-b.y)*b.vy)/vv;t=__clamp(t,0,24);
-    const px=b.x+b.vx*t,py=b.y+b.vy*t;
-    if(__blocked(b.x,b.y,px,py,walls,0))continue;
-    let dx=me.x-px,dy=me.y-py,d=__len(dx,dy);
-    const danger=cell*.85+(Number.isFinite(b.r)?Math.max(0,b.r):0);
-    if(d>=danger)continue;
-    if(d<1e-3){const s=(Number(me.id)||0)%2?1:-1;dx=-b.vy*s;dy=b.vx*s;}
-    const u=__unit(dx,dy),strength=2.8*((danger-d)/danger)**2;
-    fx+=u.x*strength;fy+=u.y*strength;
-  }
-  return {x:fx,y:fy};
-}
-function __probe(x,y,a,walls,W,H,cell,radius) {
-  const ds=[Math.max(25,cell*.62),Math.max(45,cell*1.12),Math.max(65,cell*1.62)];
-  const fx=Math.cos(a),fy=Math.sin(a),nx=-fy,ny=fx;
-  const offsets=[0,-radius*.75,radius*.75],pads=[radius+8,8,8];
-  let hit=Infinity;
-  for(let k=0;k<3;k++) {
-    let px=x+nx*offsets[k],py=y+ny*offsets[k];
-    let prev=__clearance(px,py,walls,W,H);
-    for(const d of ds) {
-      const qx=x+fx*d+nx*offsets[k],qy=y+fy*d+ny*offsets[k];
-      const c=__clearance(qx,qy,walls,W,H),pad=pads[k];
-      if((prev>=pad&&c<pad)||(c<pad&&c<prev-.75)||
-        (prev>=pad&&__blocked(px,py,qx,qy,walls,k===0?radius:0))) {
-        hit=Math.min(hit,d);break;
+function __v3probe(x,y,a,walls,W,H,radius,cell) {
+  const ux=Math.cos(a), uy=Math.sin(a), nx=-uy, ny=ux;
+  const ds=[25,45,65,90].map(v=>Math.max(v,cell*(v/65)));
+  const offsets=[0,-radius*.72,radius*.72];
+  let hit=Infinity, clearScore=0;
+  for(let k=0;k<offsets.length;k++){
+    let px=x+nx*offsets[k], py=y+ny*offsets[k];
+    let prev=__v3clearance(px,py,walls,W,H);
+    for(let j=0;j<ds.length;j++){
+      const d=ds[j], qx=x+ux*d+nx*offsets[k], qy=y+uy*d+ny*offsets[k];
+      const c=__v3clearance(qx,qy,walls,W,H);
+      if(c<radius+8 || __v3blocked(px,py,qx,qy,walls,k===0?radius+5:5)){
+        hit=Math.min(hit,d); break;
       }
+      clearScore += Math.max(0,Math.min(1,(c-radius-8)/(cell*.7)));
       px=qx;py=qy;prev=c;
     }
   }
-  return {hitDistance:hit,hit:Number.isFinite(hit)};
+  return {hit:Number.isFinite(hit), distance:hit, score:clearScore};
 }
-function __pickSide(me,a,walls,W,H,cell,radius) {
-  const l=__probe(me.x,me.y,a-1,walls,W,H,cell,radius);
-  const r=__probe(me.x,me.y,a+1,walls,W,H,cell,radius);
-  if(l.hitDistance>r.hitDistance)return -1;
-  if(r.hitDistance>l.hitDistance)return 1;
-  return __tankMem.wallSide===-1?-1:1;
+function __v3sideScore(me,a,side,walls,W,H,radius,cell) {
+  let score=0;
+  const offsets=[.62,1.0,1.38,1.78,2.18];
+  for(let i=0;i<offsets.length;i++){
+    const p=__v3probe(me.x,me.y,a+side*offsets[i],walls,W,H,radius,cell);
+    score += (Number.isFinite(p.distance)?p.distance:110) + p.score*3;
+  }
+  const forward=__v3probe(me.x,me.y,a+side*.35,walls,W,H,radius,cell);
+  score += (Number.isFinite(forward.distance)?forward.distance:110)*.45;
+  return score;
 }
-function __wallHeading(me,a,side,walls,W,H,cell,radius) {
-  for(const offset of [.65,.9,1.2,1.5,1.8,2.15,2.5]) {
-    const candidate=a+side*offset;
-    if(__probe(me.x,me.y,candidate,walls,W,H,cell,radius).hitDistance>45)return candidate;
+function __v3pickSide(me,a,walls,W,H,radius,cell) {
+  const l=__v3sideScore(me,a,-1,walls,W,H,radius,cell);
+  const r=__v3sideScore(me,a,1,walls,W,H,radius,cell);
+  if(Math.abs(l-r)>8) return l>r?-1:1;
+  // 平手使用坦克 ID 與 backoff 次數決定，避免依舊方向來回翻轉
+  const id=(Number(me.id)||0);
+  return ((id+__gpt6v3.backoffCount)%2===0)?1:-1;
+}
+function __v3wallHeading(me,a,side,walls,W,H,radius,cell) {
+  const offsets=[.48,.72,.98,1.25,1.55,1.88,2.22,2.58,2.95];
+  let best=null, bestScore=-Infinity;
+  for(let i=0;i<offsets.length;i++){
+    const h=a+side*offsets[i];
+    const p=__v3probe(me.x,me.y,h,walls,W,H,radius,cell);
+    if(p.distance<48) continue;
+    const score=(Number.isFinite(p.distance)?p.distance:120)+p.score*2-Math.abs(offsets[i]-1.35)*7;
+    if(score>bestScore){bestScore=score;best=h;}
+  }
+  return best;
+}
+function __v3startBackoff(me) {
+  const m=__gpt6v3;
+  if(m.mode==="backoff") return;
+  m.mode="backoff"; m.backoffTicks=22; m.backoffHeading=me.angle;
+  m.backoffCount++; m.wallTicks=0; m.runTicks=0;
+}
+function __v3enterWall(me,a,walls,W,H,radius,cell) {
+  const m=__gpt6v3;
+  if(m.mode==="backoff") return;
+  const side=__v3pickSide(me,a,walls,W,H,radius,cell);
+  const h=__v3wallHeading(me,a,side,walls,W,H,radius,cell);
+  const left=__v3probe(me.x,me.y,a-0.75,walls,W,H,radius,cell);
+  const right=__v3probe(me.x,me.y,a+0.75,walls,W,H,radius,cell);
+  if((left.distance<=25 && right.distance<=25)||h===null){__v3startBackoff(me);return;}
+  m.wallSide=side; m.mode="wallFollow"; m.wallTicks=22;
+  m.wallLock=22; m.heading=h; m.runTicks=0;
+  if(m.backoffCount>=2){m.wallLock=Math.max(m.wallLock,22);m.backoffCount=0;}
+}
+function __v3rayBounce(x,y,angle,maxDist,walls,W,H,steps) {
+  let vx=Math.cos(angle),vy=Math.sin(angle),travel=0,bounces=0;
+  const step=steps||5;
+  while(travel<maxDist && bounces<=3){
+    const nx=x+vx*step, ny=y+vy*step;
+    if(__v3blocked(x,y,nx,ny,walls,2)){
+      const hitX=__v3blocked(x,y,nx,y,walls,2);
+      const hitY=__v3blocked(x,y,x,ny,walls,2);
+      if(hitX&&!hitY) vx=-vx;
+      else if(hitY&&!hitX) vy=-vy;
+      else {vx=-vx;vy=-vy;}
+      bounces++; x+=vx*step*1.2; y+=vy*step*1.2;
+      travel+=step;
+      continue;
+    }
+    x=nx;y=ny;travel+=step;
+    if(x<2||y<2||x>W-2||y>H-2) break;
+  }
+  return {x,y,bounces,travel};
+}
+function __v3selfShotRisk(me,angle,bulletSpeed,walls,W,H,bulletR,tankR) {
+  let x=me.x+Math.cos(angle)*(tankR+bulletR+3);
+  let y=me.y+Math.sin(angle)*(tankR+bulletR+3);
+  let vx=Math.cos(angle)*bulletSpeed, vy=Math.sin(angle)*bulletSpeed;
+  let bounces=0;
+  for(let k=0;k<95;k++){
+    const nx=x+vx*.025, ny=y+vy*.025;
+    if(__v3blocked(x,y,nx,ny,walls,bulletR)){
+      const hx=__v3blocked(x,y,nx,y,walls,bulletR);
+      const hy=__v3blocked(x,y,x,ny,walls,bulletR);
+      if(hx&&!hy)vx=-vx; else if(hy&&!hx)vy=-vy; else {vx=-vx;vy=-vy;}
+      bounces++;
+      if(bounces>3)return false;
+    } else {x=nx;y=ny;}
+    if(k>5 && Math.hypot(x-me.x,y-me.y)<tankR+bulletR+2) return true;
+  }
+  return false;
+}
+function __v3predictBullets(bullets,me,walls,W,H,cell) {
+  const out=[], step=.04, horizon=.84;
+  for(let i=0;i<bullets.length;i++){
+    const b=bullets[i];
+    if(!b||b.owner===me.id||![b.x,b.y,b.vx,b.vy].every(Number.isFinite))continue;
+    let x=b.x,y=b.y,vx=b.vx,vy=b.vy,bounces=Number(b.bounces)||0;
+    const path=[];
+    for(let t=step;t<=horizon+1e-6;t+=step){
+      const nx=x+vx*step,ny=y+vy*step;
+      if(__v3blocked(x,y,nx,ny,walls,Number(b.r)||3)){
+        const hx=__v3blocked(x,y,nx,y,walls,Number(b.r)||3);
+        const hy=__v3blocked(x,y,x,ny,walls,Number(b.r)||3);
+        if(hx&&!hy)vx=-vx;else if(hy&&!hx)vy=-vy;else{vx=-vx;vy=-vy;}
+        bounces++;
+        if(bounces>3)break;
+      }else{x=nx;y=ny;}
+      path.push({x,y,t});
+    }
+    if(path.length)out.push({path,r:(Number(b.r)||3)+cell*.03});
+  }
+  return out;
+}
+function __v3dangerAt(x,y,t,paths,radius) {
+  let danger=0;
+  for(let i=0;i<paths.length;i++){
+    const p=paths[i].path;
+    const idx=Math.min(p.length-1,Math.max(0,Math.round(t/.04)-1));
+    if(idx<0||!p[idx])continue;
+    const d=Math.hypot(x-p[idx].x,y-p[idx].y);
+    const safe=radius+paths[i].r+8;
+    if(d<safe){
+      const q=(safe-d)/safe;
+      danger+=q*q*(1.4+(1-t/.9)*.7);
+    }
+  }
+  return danger;
+}
+function __v3rollout(me,desired,mode,wallSide,walls,W,H,radius,cell,paths,foe) {
+  const turns=[-1,-.72,-.42,-.18,0,.18,.42,.72,1];
+  const throttles=[-.62,.0,.62];
+  let best={score:Infinity,turn:0,throttle:.55};
+  const dt=.05,steps=12,rot=3.5,speed=140;
+  for(let ti=0;ti<turns.length;ti++){
+    for(let hi=0;hi<throttles.length;hi++){
+      let x=me.x,y=me.y,a=me.angle,score=0,prevX=x,prevY=y;
+      const turn=turns[ti],th=throttles[hi];
+      for(let s=1;s<=steps;s++){
+        a=__v3norm(a+turn*rot*dt);
+        const v=th>=0?speed*th:speed*.7*th;
+        const nx=x+Math.cos(a)*v*dt,ny=y+Math.sin(a)*v*dt;
+        if(__v3blocked(x,y,nx,ny,walls,radius+3)){
+          score+=18+(steps-s)*.8;
+          // 模擬碰牆後不繼續穿透
+        }else{x=nx;y=ny;}
+        const t=s*dt;
+        score+=__v3dangerAt(x,y,t,paths,radius)*5;
+        const clear=__v3clearance(x,y,walls,W,H);
+        if(clear<radius+8)score+=(radius+8-clear)*.22;
+        if(foe){
+          const d=Math.hypot(x-foe.x,y-foe.y);
+          score+=Math.max(0,cell*1.15-d)*.006;
+        }
+        prevX=x;prevY=y;
+      }
+      const travel= Math.hypot(x-me.x,y-me.y);
+      if(travel<5 && Math.abs(th)>.3)score+=7;
+      const endAngle=Math.atan2(y-me.y,x-me.x);
+      if(travel>5)score+=Math.abs(__v3diff(desired,endAngle))*.8;
+      score+=Math.abs(turn)*.16;
+      if(mode==="wallFollow" && turn*wallSide<-.55)score+=.35;
+      if(score<best.score)best={score,turn,throttle:th};
+    }
+  }
+  return best;
+}
+function __v3shotTrace(me,angle,speed,walls,W,H,foes,bulletR,tankR) {
+  let x=me.x+Math.cos(angle)*(tankR+bulletR+3);
+  let y=me.y+Math.sin(angle)*(tankR+bulletR+3);
+  let vx=Math.cos(angle)*speed,vy=Math.sin(angle)*speed,bounces=0;
+  const step=.012;
+  for(let k=0;k<420;k++){
+    const nx=x+vx*step,ny=y+vy*step;
+    if(__v3blocked(x,y,nx,ny,walls,bulletR)){
+      const hx=__v3blocked(x,y,nx,y,walls,bulletR);
+      const hy=__v3blocked(x,y,x,ny,walls,bulletR);
+      if(hx&&!hy)vx=-vx;else if(hy&&!hx)vy=-vy;else{vx=-vx;vy=-vy;}
+      bounces++; if(bounces>3)return null;
+    }else{x=nx;y=ny;}
+    if(Math.hypot(x-me.x,y-me.y)<tankR+bulletR+1 && k>8)return {self:true};
+    for(let j=0;j<foes.length;j++){
+      const ft=k*step;
+      const fx=foes[j].x+(Number(foes[j].vx)||0)*ft;
+      const fy=foes[j].y+(Number(foes[j].vy)||0)*ft;
+      if(Math.hypot(x-fx,y-fy)<tankR+bulletR+4)return {foe:foes[j],self:false};
+    }
+    if(x<0||y<0||x>W||y>H)return null;
   }
   return null;
 }
-function __beginBackoff(me) {
-  __tankMem.mode="backoff";__tankMem.backoffTicks=10;
-  __tankMem.backoffHeading=me.angle;__tankMem.modeTicks=0;
-}
-function __beginWallFollow(me,a,walls,W,H,cell,radius) {
-  const side=__pickSide(me,a,walls,W,H,cell,radius);
-  const l=__probe(me.x,me.y,a-1,walls,W,H,cell,radius);
-  const r=__probe(me.x,me.y,a+1,walls,W,H,cell,radius);
-  if(l.hitDistance<=25&&r.hitDistance<=25){__beginBackoff(me);return;}
-  const h=__wallHeading(me,a,side,walls,W,H,cell,radius);
-  if(h===null){__beginBackoff(me);return;}
-  __tankMem.wallSide=side;__tankMem.mode="wallFollow";
-  __tankMem.modeTicks=10;__tankMem.heading=h;__tankMem.runReverse=false;
-}
-function __smoothThrottle(target,reverse) {
-  if(reverse){__tankMem.lastThrottle=target;return target;}
-  const old=Number.isFinite(__tankMem.lastThrottle)?__tankMem.lastThrottle:0;
-  const v=old+__clamp(target-old,-.12,.12);
-  __tankMem.lastThrottle=v;return v;
-}
 
 function decide(obs) {
-  const safe={turn:0,throttle:0,fire:false,charge:.88};
+  const safe={turn:0,throttle:0,fire:false,charge:.82};
   try {
     if(!obs||!obs.me)return safe;
-    const me=obs.me;
-    if(me.alive===false){__tankMem.lastThrottle=0;return safe;}
+    const me=obs.me, m=__gpt6v3;
+    if(me.alive===false){
+      m.lastThrottle=0;m.lastTurn=0;m.mode="run";m.targetId=null;
+      m.tracks=Object.create(null);return safe;
+    }
     if(![me.x,me.y,me.angle].every(Number.isFinite))return safe;
-
-    const map=obs.map||{},cell=Number.isFinite(map.cell)&&map.cell>0?map.cell:40;
+    const map=obs.map||{},cfg=obs.config||{};
+    const cell=Number.isFinite(map.cell)&&map.cell>0?map.cell:64;
     const W=Number.isFinite(map.cols)?map.cols*cell:Infinity;
     const H=Number.isFinite(map.rows)?map.rows*cell:Infinity;
-    const radius=cell*.17,tick=Number.isFinite(obs.tick)?obs.tick:__tankMem.tick+1;
-    if(tick<__tankMem.tick||tick-__tankMem.tick>100) {
-      __tankMem.history=Object.create(null);__tankMem.stuckCount=0;
-      __tankMem.mode="run";__tankMem.modeTicks=0;__tankMem.heading=null;
-      __tankMem.backoffTicks=0;__tankMem.runReverse=false;__tankMem.targetId=null;
-    }
-    const dt=Math.max(1,tick-__tankMem.tick);__tankMem.tick=tick;
-    const walls=(Array.isArray(map.walls)?map.walls:[]).filter(w=>
-      w&&[w.x,w.y,w.w,w.h].every(Number.isFinite)&&w.w>0&&w.h>0);
+    const radius=Number(cfg.tankRadius||cfg.radius||cfg.tank&&cfg.tank.radius)||13;
+    const bulletR=Number(cfg.bulletRadius||cfg.bullet&&cfg.bullet.radius)||4;
+    const walls=(Array.isArray(map.walls)?map.walls:[]).filter(w=>w&&[w.x,w.y,w.w,w.h].every(Number.isFinite)&&w.w>0&&w.h>0);
     const tanks=Array.isArray(obs.tanks)?obs.tanks:[];
     const bullets=Array.isArray(obs.bullets)?obs.bullets:[];
-    const meKey="$tank_"+String(me.id),oldMe=__tankMem.history[meKey];
+    const tick=Number.isFinite(obs.tick)?obs.tick:m.tick+1;
+    if(tick<m.tick || tick-m.tick>100){
+      m.mode="run";m.wallTicks=0;m.runTicks=0;m.backoffTicks=0;m.wallLock=0;
+      m.stuckTicks=0;m.targetId=null;m.tracks=Object.create(null);
+      m.lastX=null;m.lastY=null;m.lastThrottle=0;m.lastTurn=0;
+    }
+    const dtick=m.tick>=0&&tick>=m.tick?Math.max(1,tick-m.tick):1;
+    m.tick=tick;
+
     const foes=[];
-    for(const t of tanks) {
-      if(!t||t.alive===false||![t.x,t.y].every(Number.isFinite))continue;
-      const key="$tank_"+String(t.id),old=__tankMem.history[key];let vx=0,vy=0;
-      if(old&&dt<=10) {
-        let ax=(t.x-old.x)/dt,ay=(t.y-old.y)/dt,s=__len(ax,ay),max=cell*.16;
-        if(s>max&&s>0){ax*=max/s;ay*=max/s;}
-        vx=old.vx*.4+ax*.6;vy=old.vy*.4+ay*.6;
+    for(let i=0;i<tanks.length;i++){
+      const t=tanks[i];
+      if(!t||t.id===me.id||t.alive===false||![t.x,t.y].every(Number.isFinite))continue;
+      const key="$"+String(t.id),old=m.tracks[key];
+      let vx=0,vy=0;
+      if(old&&dtick<=8){
+        vx=(t.x-old.x)/dtick*30;vy=(t.y-old.y)/dtick*30;
+        const sp=Math.hypot(vx,vy),cap=cell*2.5;
+        if(sp>cap){vx*=cap/sp;vy*=cap/sp;}
+        vx=old.vx*.35+vx*.65;vy=old.vy*.35+vy*.65;
       }
-      __tankMem.history[key]={x:t.x,y:t.y,tick,vx,vy};
-      if(t.id!==me.id)foes.push({id:t.id,x:t.x,y:t.y,angle:Number.isFinite(t.angle)?t.angle:0,vx,vy});
+      m.tracks[key]={x:t.x,y:t.y,vx,vy};
+      foes.push({id:t.id,x:t.x,y:t.y,vx,vy,angle:Number(t.angle)||0});
     }
-    __tankMem.history[meKey]={x:me.x,y:me.y,tick,
-      vx:oldMe?(me.x-oldMe.x)/dt:0,vy:oldMe?(me.y-oldMe.y)/dt:0};
-
-    let bulletSpeed=cell*.12,sum=0,count=0;
-    for(const b of bullets)if(b&&b.owner===me.id&&Number.isFinite(b.vx)&&Number.isFinite(b.vy)){
-      const s=__len(b.vx,b.vy);if(s>.001){sum+=s;count++;}
-    }
-    if(count)bulletSpeed=sum/count;bulletSpeed=Math.max(bulletSpeed,cell*.025);
-
-    let nearest=null,nearestDistance=Infinity;
-    for(const f of foes){const d=__len(f.x-me.x,f.y-me.y);if(d<nearestDistance){nearest=f;nearestDistance=d;}}
-    let target=null,targetScore=-Infinity;
-    for(const f of foes) {
-      const d=__len(f.x-me.x,f.y-me.y);
-      const clear=!__blocked(me.x,me.y,f.x,f.y,walls,cell*.025);
-      const facing=Math.abs(__angleDiff(Math.atan2(me.y-f.y,me.x-f.x),f.angle));
-      let score=2.4/(.8+d/cell)+(clear?1.4:0)+Math.max(0,Math.cos(facing))*.45;
-      if(f.id===__tankMem.targetId)score+=.22;
-      if(score>targetScore){targetScore=score;target=f;}
-    }
-    let aimAngle=me.angle,shotLineClear=false;
-    if(target) {
-      const d=__len(target.x-me.x,target.y-me.y),flight=__clamp(d/bulletSpeed,0,28);
-      let ax=target.x+__clamp(target.vx*flight*.85,-cell*2.5,cell*2.5);
-      let ay=target.y+__clamp(target.vy*flight*.85,-cell*2.5,cell*2.5);
-      shotLineClear=!__blocked(me.x,me.y,ax,ay,walls,cell*.025);
-      if(!shotLineClear){ax=target.x;ay=target.y;shotLineClear=!__blocked(me.x,me.y,ax,ay,walls,cell*.025);}
-      aimAngle=Math.atan2(ay-me.y,ax-me.x);__tankMem.targetId=target.id;
-    } else __tankMem.targetId=null;
-
-    let mx=0,my=0;
-    if(nearest) {
-      const dx=nearest.x-me.x,dy=nearest.y-me.y,d=Math.max(1,__len(dx,dy)),ux=dx/d,uy=dy/d;
-      let radial=d<cell*3.2?.25+.6*(cell*3.2-d)/cell:d>cell*4.5?-Math.min(.85,.8*(d-cell*4.5)/(cell*3)):.22;
-      mx-=ux*radial;my-=uy*radial;
-      const side=(Number(me.id)||0)%2===0?1:-1;mx+=-uy*.16*side;my+=ux*.16*side;
-    }
-    for(const f of foes)if(!nearest||f.id!==nearest.id) {
-      const dx=me.x-f.x,dy=me.y-f.y,d=__len(dx,dy),danger=cell*2.65;
-      if(d<danger&&d>.001){const u=__unit(dx,dy),s=.9*(danger-d)/danger;mx+=u.x*s;my+=u.y*s;}
-    }
-    if(!nearest) {
-      if(Number.isFinite(W)&&Number.isFinite(H)){mx+=(W*.5-me.x)/Math.max(cell,W*.5);my+=(H*.5-me.y)/Math.max(cell,H*.5);}
-      if(__len(mx,my)<.1){const a=(Number(me.id)||0)*2.17;mx=Math.cos(a);my=Math.sin(a);}
-    }
-    const wp=__wallForce(me.x,me.y,walls,cell),ep=__edgeForce(me.x,me.y,W,H,cell);
-    const bp=__bulletForce(me,bullets,walls,cell);
-    mx+=wp.x*2+ep.x*2+bp.x*2.2;my+=wp.y*2+ep.y*2+bp.y*2.2;
-    let preferred=Math.atan2(my,mx),reverse=false;
-    if(target&&shotLineClear) {
-      const u=__unit(mx,my),dot=Math.cos(aimAngle)*u.x+Math.sin(aimAngle)*u.y;
-      if(Math.abs(dot)>.45){preferred=aimAngle;reverse=dot<0;}
+    if(!foes.length){
+      const p=__v3probe(me.x,me.y,me.angle,walls,W,H,radius,cell);
+      let desired=me.angle;
+      if(p.distance<55)desired=__v3wallHeading(me,me.angle,m.wallSide,walls,W,H,radius,cell)||me.angle+1.2;
+      const d=__v3diff(desired,me.angle),tr=__v3clamp(d*1.9,-1,1);
+      return {turn:tr,throttle:Math.abs(d)>1.2?.38:.55,fire:false,charge:.82};
     }
 
-    const urgent=__len(bp.x,bp.y)>.55,evadeAngle=Math.atan2(my,mx);
-    const evadeSafe=urgent&&__probe(me.x,me.y,evadeAngle,walls,W,H,cell,radius).hitDistance>25;
-    if(__tankMem.lastX!==null&&__tankMem.lastY!==null) {
-      const moved=__len(me.x-__tankMem.lastX,me.y-__tankMem.lastY);
-      if(Math.abs(__tankMem.lastThrottle)>.3&&moved<.3&&__tankMem.mode!=="backoff")__tankMem.stuckCount++;
-      else __tankMem.stuckCount=Math.max(0,__tankMem.stuckCount-1);
-      if(__tankMem.stuckCount>=8&&__tankMem.mode!=="backoff"){__beginBackoff(me);__tankMem.stuckCount=0;}
+    let target=null,bestScore=-Infinity;
+    for(let i=0;i<foes.length;i++){
+      const f=foes[i],d=Math.hypot(f.x-me.x,f.y-me.y);
+      const clear=!__v3blocked(me.x,me.y,f.x,f.y,walls,2);
+      let score=2.8/(.8+d/cell)+(clear?1.25:0);
+      if(f.id===m.targetId)score+=.42;
+      if(score>bestScore){bestScore=score;target=f;}
     }
-    __tankMem.lastX=me.x;__tankMem.lastY=me.y;
+    if(target)m.targetId=target.id;
+    else m.targetId=null;
 
-    let desired=me.angle,throttleTarget=.6,probe=null,temporaryEvade=false;
-    if(evadeSafe){desired=evadeAngle;throttleTarget=.72;temporaryEvade=true;}
-    else {
-      if(__tankMem.mode==="backoff"&&__tankMem.backoffTicks<=0) {
-        const retreat=__tankMem.backoffHeading+Math.PI;
-        const side=__pickSide(me,retreat,walls,W,H,cell,radius);
-        const h=__wallHeading(me,retreat,side,walls,W,H,cell,radius);
-        __tankMem.wallSide=side;__tankMem.mode="wallFollow";__tankMem.modeTicks=10;
-        __tankMem.heading=h!==null?h:retreat+side*1.2;__tankMem.runReverse=false;
-        __tankMem.lastThrottle=0;
+    let bulletSpeed=420*.88;
+    for(let i=0;i<bullets.length;i++){
+      const b=bullets[i];
+      if(b&&b.owner===me.id&&Number.isFinite(b.vx)&&Number.isFinite(b.vy)){
+        const s=Math.hypot(b.vx,b.vy);
+        if(s>100){bulletSpeed=bulletSpeed*.45+s*.55;break;}
       }
-      if(__tankMem.mode==="run") {
-        if(!Number.isFinite(__tankMem.heading)||__tankMem.modeTicks<=0) {
-          __tankMem.heading=preferred;__tankMem.runReverse=reverse;__tankMem.modeTicks=10;
-        }
-        const travel=__tankMem.heading+(__tankMem.runReverse?Math.PI:0);
-        probe=__probe(me.x,me.y,travel,walls,W,H,cell,radius);
-        if(probe.hitDistance<=45)__beginWallFollow(me,travel,walls,W,H,cell,radius);
+    }
+    const aimDist=target?Math.hypot(target.x-me.x,target.y-me.y):0;
+    const flight=target?__v3clamp(aimDist/bulletSpeed,0,1.6):0;
+    const aimX=target?target.x+__v3clamp(target.vx*flight,-cell*2,cell*2):me.x;
+    const aimY=target?target.y+__v3clamp(target.vy*flight,-cell*2,cell*2):me.y;
+    const aimAngle=target?Math.atan2(aimY-me.y,aimX-me.x):me.angle;
+    const lineClear=!!target&&!__v3blocked(me.x,me.y,aimX,aimY,walls,2);
+
+    // 目標導向採橫向機動與距離控制，避免固定站樁
+    let desired=me.angle,foeForRollout=target;
+    if(target){
+      const dx=target.x-me.x,dy=target.y-me.y,d=Math.max(1,Math.hypot(dx,dy));
+      const ux=dx/d,uy=dy/d;
+      const preferredDist=cell*3.1;
+      const radial=d<preferredDist?-.48:d>cell*4.8?.62:.12;
+      const orbit=(Number(me.id)%2===0?1:-1)*.58;
+      let mx=ux*radial-uy*orbit,my=uy*radial+ux*orbit;
+      const wp=__v3probe(me.x,me.y,Math.atan2(my,mx),walls,W,H,radius,cell);
+      if(wp.distance<55){
+        const side=__v3pickSide(me,Math.atan2(my,mx),walls,W,H,radius,cell);
+        const h=__v3wallHeading(me,Math.atan2(my,mx),side,walls,W,H,radius,cell);
+        if(h!==null){mx=Math.cos(h);my=Math.sin(h);}
       }
-      if(__tankMem.mode==="wallFollow") {
-        probe=__probe(me.x,me.y,__tankMem.heading,walls,W,H,cell,radius);
-        if(probe.hitDistance<=25) {
-          let h=__wallHeading(me,__tankMem.heading,__tankMem.wallSide,walls,W,H,cell,radius);
-          if(h!==null){__tankMem.heading=h;__tankMem.modeTicks=10;}
-          else {
-            const other=-__tankMem.wallSide;
-            h=__wallHeading(me,__tankMem.heading,other,walls,W,H,cell,radius);
-            if(h!==null){__tankMem.wallSide=other;__tankMem.heading=h;__tankMem.modeTicks=10;}
-            else __beginBackoff(me);
-          }
-        }
-        if(__tankMem.mode==="wallFollow"&&__tankMem.modeTicks<=0&&probe.hitDistance>65) {
-          __tankMem.mode="run";__tankMem.modeTicks=10;__tankMem.heading=preferred;__tankMem.runReverse=reverse;
+      desired=Math.atan2(my,mx);
+    }
+
+    // FSM：runTicks 與 wallTicks 分開；backoff 期間完全禁止選側與重入
+    const forwardAngle=m.mode==="wallFollow"?m.heading:desired;
+    const front=__v3probe(me.x,me.y,forwardAngle,walls,W,H,radius,cell);
+    if(m.mode==="backoff"){
+      m.backoffTicks--;
+      if(m.backoffTicks<=0){
+        const retreat=m.backoffHeading+Math.PI;
+        if(m.backoffCount>=2)m.wallSide=-m.wallSide;
+        else m.wallSide=__v3pickSide(me,retreat,walls,W,H,radius,cell);
+        m.wallLock=22;
+        const h=__v3wallHeading(me,retreat,m.wallSide,walls,W,H,radius,cell);
+        if(h===null){m.mode="run";m.runTicks=0;m.heading=retreat;}
+        else{m.mode="wallFollow";m.wallTicks=22;m.heading=h;}
+      }
+    } else if(m.mode==="run"){
+      m.runTicks++;
+      if(front.distance<=45){
+        __v3enterWall(me,desired,walls,W,H,radius,cell);
+      }else if(m.runTicks>=18){
+        m.heading=desired;m.runTicks=0;
+      }else if(!Number.isFinite(m.heading))m.heading=desired;
+    } else if(m.mode==="wallFollow"){
+      m.wallTicks++;m.wallLock=Math.max(0,m.wallLock-1);
+      const p=__v3probe(me.x,me.y,m.heading,walls,W,H,radius,cell);
+      if(p.distance<=25){
+        const h=__v3wallHeading(me,m.heading,m.wallSide,walls,W,H,radius,cell);
+        if(h!==null)m.heading=h;
+        else{
+          const other=__v3wallHeading(me,m.heading,-m.wallSide,walls,W,H,radius,cell);
+          if(other!==null&&m.wallLock<=0){m.wallSide=-m.wallSide;m.heading=other;m.wallLock=22;}
+          else __v3startBackoff(me);
         }
       }
-      if(__tankMem.mode==="run") {
-        if(!Number.isFinite(__tankMem.heading))__tankMem.heading=preferred;
-        probe=__probe(me.x,me.y,__tankMem.heading+(__tankMem.runReverse?Math.PI:0),walls,W,H,cell,radius);
-        if(probe.hitDistance<=45)__beginWallFollow(me,__tankMem.heading+(__tankMem.runReverse?Math.PI:0),walls,W,H,cell,radius);
-      }
-      if(__tankMem.mode==="backoff") {
-        desired=__tankMem.backoffHeading;throttleTarget=-.62;
-        __tankMem.backoffTicks=Math.max(0,__tankMem.backoffTicks-1);
-      } else if(__tankMem.mode==="wallFollow") {
-        desired=__tankMem.heading;throttleTarget=probe&&probe.hitDistance<=65?.48:.58;
-        if(__tankMem.modeTicks>0)__tankMem.modeTicks--;
-      } else {
-        desired=__tankMem.heading;throttleTarget=__tankMem.runReverse?-.78:.78;
-        if(probe&&probe.hitDistance<=65)throttleTarget*=.8;
-        if(nearest&&nearestDistance<cell*1.5)throttleTarget=__tankMem.runReverse?-.48:.48;
-        else if(nearest&&nearestDistance<cell*2.5)throttleTarget=__tankMem.runReverse?-.58:.58;
-        if(__tankMem.modeTicks>0)__tankMem.modeTicks--;
+      if(m.mode==="wallFollow"&&m.wallTicks>=22&&m.wallLock<=0&&p.distance>70){
+        m.mode="run";m.runTicks=0;m.heading=desired;
       }
     }
 
-    const diff=__angleDiff(desired,me.angle);
-    let turnTarget=__clamp(diff*2.5,-1,1);
-    if(Math.abs(diff)<.22)turnTarget*=Math.abs(diff)/.22;
-    const turn=__tankMem.lastTurn*.25+turnTarget*.75;
-    __tankMem.lastTurn=__clamp(turn,-1,1);
-    if(!temporaryEvade&&__tankMem.mode!=="backoff") {
-      if(Math.abs(diff)>.75)throttleTarget*=.72;
-      else if(Math.abs(diff)>.4)throttleTarget*=.86;
+    // 卡住偵測：先確認有輸出移動卻無位移，再固定反向脫困
+    if(m.lastX!==null){
+      const moved=Math.hypot(me.x-m.lastX,me.y-m.lastY);
+      if(Math.abs(m.lastThrottle)>.35&&moved<.45)m.stuckTicks+=dtick;
+      else m.stuckTicks=Math.max(0,m.stuckTicks-dtick*2);
+      if(m.stuckTicks>=9&&m.mode!=="backoff"){
+        __v3startBackoff(me);m.stuckTicks=0;
+      }
     }
-    const throttle=__smoothThrottle(throttleTarget,__tankMem.mode==="backoff");
-    const fire=!!(target&&shotLineClear&&Math.abs(__angleDiff(aimAngle,me.angle))<.15&&
-      (Number.isFinite(me.cooldown)?me.cooldown:0)<=.01);
-    return {turn:__clamp(turn,-1,1),throttle:__clamp(throttle,-1,1),fire,charge:.88};
+    m.lastX=me.x;m.lastY=me.y;
+
+    const paths=__v3predictBullets(bullets,me,walls,W,H,cell);
+    const travelHeading=m.mode==="backoff"?m.backoffHeading:(m.mode==="wallFollow"?m.heading:desired);
+    const rollout=__v3rollout(me,travelHeading,m.mode,m.wallSide,walls,W,H,radius,cell,paths,foeForRollout);
+
+    let turnTarget=rollout.turn;
+    let throttleTarget=rollout.throttle;
+    const headingDiff=__v3diff(travelHeading,me.angle);
+    if(m.mode==="backoff"){
+      turnTarget=__v3clamp(__v3diff(m.backoffHeading,me.angle)*1.8,-.72,.72);
+      throttleTarget=-.62;
+    }else{
+      const smoothAim=__v3clamp(headingDiff*1.65,-1,1);
+      turnTarget=__v3clamp(turnTarget*.58+smoothAim*.42,-1,1);
+      if(front.distance<70)throttleTarget=__v3clamp(throttleTarget,.38,.62);
+      if(Math.abs(headingDiff)>.9)throttleTarget*=.72;
+    }
+    // rollout 對危險子彈採高權重；緊急情況允許快速改向
+    const immediate=__v3dangerAt(me.x+Math.cos(me.angle)*18,me.y+Math.sin(me.angle)*18,.08,paths,radius);
+    if(immediate>.22){
+      turnTarget=__v3clamp(rollout.turn*1.25,-1,1);
+      throttleTarget=rollout.throttle<0?-.78:.78;
+    }
+    const turn=__v3clamp(m.lastTurn*.28+turnTarget*.72,-1,1);
+    let throttle=__v3clamp(m.lastThrottle+__v3clamp(throttleTarget-m.lastThrottle,-.2,.2),-1,1);
+    if(m.mode==="backoff")throttle=-.62;
+    m.lastTurn=turn;m.lastThrottle=throttle;
+
+    // 開火：預測提前量、視線與反彈自傷檢查
+    let fire=false;
+    if(target&&lineClear&&Math.abs(__v3diff(aimAngle,me.angle))<.105&&
+       (Number(me.cooldown)||0)<=.015&&
+       !__v3selfShotRisk(me,aimAngle,bulletSpeed,walls,W,H,bulletR,radius)){
+      const trace=__v3shotTrace(me,aimAngle,bulletSpeed,walls,W,H,foes,bulletR,radius);
+      fire=!!(trace&&!trace.self);
+    }
+    return {turn,throttle,fire,charge:.88};
   } catch(e) {
-    return {turn:0,throttle:0,fire:false,charge:.88};
+    return {turn:0,throttle:0,fire:false,charge:.82};
   }
 }
 `,
-    4: `/* ===== 電子鬥蛐蛐 · AI 坦克 v6（只重寫移動控制器） ===== */
+    4: `/* ===== 電子鬥蛐蛐 · AI 坦克 v3（狀態機 + 軌跡避彈 + 安全開火） ===== */
 
-var TB = {
-  R: 12,
-  bulletBase: 520,
-  fireCharge: 0.7,
-  targetId: null,
-  tracks: {},
+var TV = {
+  /* 自校準物理 */
+  R: 12, cell: 32, vmax: 135, wmax: 3.0,
 
-  /* 移動狀態（跨 tick 記憶） */
-  mode: "run",      // run | wallFollow | backoff
-  modeT: 0,
-  wallSide: 1,      // 貼牆時固定靠哪一側（+1 右、-1 左）
-  backTurn: 0.8,    // backoff 期間固定轉向
-  breakCd: 0,       // 脫困冷卻
-  retreat: 0,       // 交戰距離滯環
-  escAng: null,     // 脫困航向（鎖住，不每 tick 重選）
-  escT: 0,
-  throttle: 0,      // 平滑油門
-  hist: [],         // 近 8 tick 位置
+  /* 牆邊狀態機 */
+  mode: "run", modeT: 0, wallSide: 1, sideHold: 0, disAng: 0,
+  backAng: 0, backCount: 0, breakCd: 0,
 
-  path: null,
-  pathGoal: -1,
-  pathTick: -99,
+  /* 平滑輸出 */
+  turn: 0, throttle: 0,
 
-  mapKey: "",
-  walls: [],
-  cols: 0, rows: 0, cell: 32,
-  grid: null
+  /* 卡住偵測 */
+  hist: [], lastTick: -1, staticT: 0,
+
+  /* 目標黏著 */
+  tgtId: null, tgtT: 0,
+
+  /* 側移 */
+  strafeSide: 1, strafeT: 0,
+
+  /* 航向滯環 */
+  head: 0, headThr: 0.5, headHold: 0, headMode: "", headGoal: -1,
+  navAng: null, navGoal: -1, navHold: 0,
+  escAng: null, escT: 0,
+
+  /* 地圖 */
+  key: "", walls: [], cols: 0, rows: 0, grid: null,
+  df: null, dfW: 0, dfH: 0, dfRes: 8,
+
+  /* 路徑 */
+  path: null, pathGoal: -1, pathTick: -99,
+
+  baseSpeed: 520, fireCharge: 0.7,
+  px: 0, py: 0, pa: 0, ptick: -1,
+  danger: 0
 };
 
-function tbAng(a) {
+function tvNorm(a) {
   a = a % 6.283185307179586;
   if (a > 3.141592653589793) a -= 6.283185307179586;
   if (a < -3.141592653589793) a += 6.283185307179586;
   return a;
 }
 
-function tbClamp(v, lo, hi) {
-  return v < lo ? lo : (v > hi ? hi : v);
-}
+function tvClamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-function tbInitMap(map) {
-  var src = map.walls || [];
-  var walls = [];
-  var sig = 0;
+function tvInitMap(map) {
+  var src = (map && map.walls) || [];
+  var walls = [], sig = 0;
   for (var i = 0; i < src.length; i++) {
     var w = src[i];
     if (!w || !(w.w > 0) || !(w.h > 0)) continue;
     walls.push(w);
-    sig = (sig + w.x * 7 + w.y * 13 + w.w * 17 + w.h * 19) % 999983;
+    sig = (sig + w.x * 7 + w.y * 13 + w.w * 17 + w.h * 19 + (w.type | 0) * 23) % 999983;
   }
-  var cols = map.cols | 0, rows = map.rows | 0, cell = map.cell || 32;
+  var cols = (map && map.cols) | 0, rows = (map && map.rows) | 0, cell = (map && map.cell) || 32;
   var key = cols + "x" + rows + "@" + cell + "#" + walls.length + ":" + sig;
-  if (key === TB.mapKey) return;
-  TB.mapKey = key;
-  TB.walls = walls;
-  TB.cols = cols;
-  TB.rows = rows;
-  TB.cell = cell;
-  var grid = new Uint8Array(Math.max(1, cols * rows));
-  for (var r = 0; r < rows; r++) {
-    for (var c = 0; c < cols; c++) {
-      var cx = (c + 0.5) * cell, cy = (r + 0.5) * cell, hit = 0;
-      for (var k = 0; k < walls.length; k++) {
-        var ww = walls[k];
-        if (cx >= ww.x && cx <= ww.x + ww.w && cy >= ww.y && cy <= ww.y + ww.h) { hit = 1; break; }
+  if (key === TV.key) return;
+  TV.key = key; TV.walls = walls; TV.cols = cols; TV.rows = rows; TV.cell = cell;
+  var grid = null;
+  if (cols > 0 && rows > 0) {
+    grid = new Uint8Array(cols * rows);
+    for (var r = 0; r < rows; r++) {
+      for (var c = 0; c < cols; c++) {
+        var cx = (c + 0.5) * cell, cy = (r + 0.5) * cell, hit = 0;
+        for (var k = 0; k < walls.length; k++) {
+          var ww = walls[k];
+          if (cx >= ww.x && cx <= ww.x + ww.w && cy >= ww.y && cy <= ww.y + ww.h) { hit = 1; break; }
+        }
+        grid[r * cols + c] = hit;
       }
-      grid[r * cols + c] = hit;
     }
   }
-  TB.grid = grid;
-  TB.path = null;
-  TB.pathGoal = -1;
+  TV.grid = grid;
+  tvBuildField(walls, cols, rows, cell);
+  TV.path = null; TV.pathGoal = -1; TV.pathTick = -99;
 }
 
-function tbBlocked(x, y, pad) {
-  var ws = TB.walls;
+/* 距離場：O(N) chamfer，之後所有淨空查詢都是 O(1) */
+function tvBuildField(walls, cols, rows, cell) {
+  var res = 8, W = cols * cell, H = rows * cell;
+  var dw = Math.max(2, Math.ceil(W / res) + 1), dh = Math.max(2, Math.ceil(H / res) + 1);
+  if (dw * dh > 60000) { TV.df = null; return; }
+  var f = new Float32Array(dw * dh);
+  var INF = 1e8, i, j, k;
+  for (j = 0; j < dh; j++) {
+    for (i = 0; i < dw; i++) {
+      var x = i * res, y = j * res, hit = 0;
+      for (k = 0; k < walls.length; k++) {
+        var w = walls[k];
+        if (x > w.x - 3 && x < w.x + w.w + 3 && y > w.y - 3 && y < w.y + w.h + 3) { hit = 1; break; }
+      }
+      f[j * dw + i] = hit ? 0 : INF;
+    }
+  }
+  for (j = 0; j < dh; j++) {
+    for (i = 0; i < dw; i++) {
+      var v = f[j * dw + i];
+      if (v === 0) continue;
+      if (i > 0) { var a1 = f[j * dw + i - 1] + 3; if (a1 < v) v = a1; }
+      if (j > 0) { var a2 = f[(j - 1) * dw + i] + 3; if (a2 < v) v = a2; }
+      if (i > 0 && j > 0) { var a3 = f[(j - 1) * dw + i - 1] + 4; if (a3 < v) v = a3; }
+      if (i < dw - 1 && j > 0) { var a4 = f[(j - 1) * dw + i + 1] + 4; if (a4 < v) v = a4; }
+      f[j * dw + i] = v;
+    }
+  }
+  for (j = dh - 1; j >= 0; j--) {
+    for (i = dw - 1; i >= 0; i--) {
+      var v2 = f[j * dw + i];
+      if (v2 === 0) continue;
+      if (i < dw - 1) { var b1 = f[j * dw + i + 1] + 3; if (b1 < v2) v2 = b1; }
+      if (j < dh - 1) { var b2 = f[(j + 1) * dw + i] + 3; if (b2 < v2) v2 = b2; }
+      if (i < dw - 1 && j < dh - 1) { var b3 = f[(j + 1) * dw + i + 1] + 4; if (b3 < v2) v2 = b3; }
+      if (i > 0 && j < dh - 1) { var b4 = f[(j + 1) * dw + i - 1] + 4; if (b4 < v2) v2 = b4; }
+      f[j * dw + i] = v2;
+    }
+  }
+  var sc = res / 3;
+  for (k = 0; k < f.length; k++) f[k] = f[k] > 1e7 ? 400 : f[k] * sc;
+  TV.df = f; TV.dfW = dw; TV.dfH = dh; TV.dfRes = res;
+}
+
+function tvClr(x, y) {
+  var f = TV.df;
+  if (!f) return 400;
+  var i = Math.round(x / TV.dfRes), j = Math.round(y / TV.dfRes);
+  if (i < 0) i = 0; else if (i >= TV.dfW) i = TV.dfW - 1;
+  if (j < 0) j = 0; else if (j >= TV.dfH) j = TV.dfH - 1;
+  return f[j * TV.dfW + i];
+}
+
+function tvBlocked(x, y, pad) {
+  var ws = TV.walls;
   for (var i = 0; i < ws.length; i++) {
     var w = ws[i];
     if (x > w.x - pad && x < w.x + w.w + pad && y > w.y - pad && y < w.y + w.h + pad) return true;
@@ -3990,15 +4543,15 @@ function tbBlocked(x, y, pad) {
   return false;
 }
 
-function tbLOS(x1, y1, x2, y2) {
-  var cols = TB.cols, rows = TB.rows, cell = TB.cell, grid = TB.grid;
+function tvLOS(x1, y1, x2, y2) {
+  var cols = TV.cols, rows = TV.rows, cell = TV.cell, grid = TV.grid;
   if (!grid || cols <= 0 || rows <= 0) return true;
   var dx = x2 - x1, dy = y2 - y1;
   var d = Math.sqrt(dx * dx + dy * dy);
   if (d < 1) return true;
   var n = Math.ceil(d / (cell * 0.34));
   if (n < 2) n = 2;
-  if (n > 240) n = 240;
+  if (n > 200) n = 200;
   for (var i = 1; i < n; i++) {
     var t = i / n;
     var c = Math.floor((x1 + dx * t) / cell);
@@ -4009,57 +4562,52 @@ function tbLOS(x1, y1, x2, y2) {
   return true;
 }
 
-/* 沿方向探測，回傳撞牆距離（上限 maxD） */
-function tbProbe(x, y, ang, maxD, clear) {
+function tvProbe(x, y, ang, maxD, pad) {
   var ca = Math.cos(ang), sa = Math.sin(ang);
-  var d = 4;
-  while (d <= maxD) {
-    if (tbBlocked(x + ca * d, y + sa * d, clear)) return d;
-    d += 4;
+  for (var d = 5; d <= maxD; d += 5) {
+    if (tvBlocked(x + ca * d, y + sa * d, pad)) return d;
   }
   return maxD;
 }
 
-/* 找不到主方向時，往最近的可行方向轉（不是隨機） */
-function tbBestClear(x, y, ang, clear) {
-  var offs = [0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, 1.75, -1.75, 2.1, -2.1];
-  var need = [44, 30, 18];
+function tvBestClear(x, y, ang, pad) {
+  var offs = [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.6, -1.6, 2.0, -2.0, 2.4, -2.4, 2.75, -2.75, 3.14];
+  var need = [46, 32, 20];
   for (var n = 0; n < need.length; n++) {
     for (var i = 0; i < offs.length; i++) {
-      if (tbProbe(x, y, ang + offs[i], need[n] + 4, clear) >= need[n]) return ang + offs[i];
+      if (tvProbe(x, y, ang + offs[i], need[n] + 5, pad) >= need[n]) return ang + offs[i];
     }
   }
   return null;
 }
 
-/* 線段是否全程留有機身寬度（避免切內角擦牆） */
-function tbSegClear(x1, y1, x2, y2, pad) {
+function tvSegClear(x1, y1, x2, y2, pad) {
   var dx = x2 - x1, dy = y2 - y1;
   var d = Math.sqrt(dx * dx + dy * dy);
   if (d < 1) return true;
   var n = Math.ceil(d / 8);
-  if (n > 90) n = 90;
+  if (n > 80) n = 80;
   for (var i = 1; i <= n; i++) {
     var t = i / n;
-    if (tbBlocked(x1 + dx * t, y1 + dy * t, pad)) return false;
+    if (tvBlocked(x1 + dx * t, y1 + dy * t, pad)) return false;
   }
   return true;
 }
 
-/* 格子 BFS */
-function tbPath(sc, sr, gc, gr) {
-  var cols = TB.cols, rows = TB.rows, grid = TB.grid;
+function tvPath(sc, sr, gc, gr) {
+  var cols = TV.cols, rows = TV.rows, grid = TV.grid;
   if (!cols || !rows || !grid) return null;
   var n = cols * rows;
   if (sc < 0 || sr < 0 || sc >= cols || sr >= rows) return null;
   var start = sr * cols + sc;
+  var i, k;
   if (grid[start]) {
     var bd0 = 1e9, bs0 = -1;
-    for (var j0 = 0; j0 < n; j0++) {
-      if (grid[j0]) continue;
-      var cj = j0 % cols, rj = (j0 / cols) | 0;
+    for (i = 0; i < n; i++) {
+      if (grid[i]) continue;
+      var cj = i % cols, rj = (i / cols) | 0;
       var dj = Math.abs(cj - sc) + Math.abs(rj - sr);
-      if (dj < bd0) { bd0 = dj; bs0 = j0; }
+      if (dj < bd0) { bd0 = dj; bs0 = i; }
     }
     if (bs0 < 0) return null;
     start = bs0;
@@ -4068,7 +4616,7 @@ function tbPath(sc, sr, gc, gr) {
   var goal = gr * cols + gc;
   if (grid[goal]) {
     var bd = 1e9, bs = -1;
-    for (var i = 0; i < n; i++) {
+    for (i = 0; i < n; i++) {
       if (grid[i]) continue;
       var c0 = i % cols, r0 = (i / cols) | 0;
       var d0 = Math.abs(c0 - gc) + Math.abs(r0 - gr);
@@ -4088,7 +4636,7 @@ function tbPath(sc, sr, gc, gr) {
     var cur = queue[qh++];
     if (cur === goal) break;
     var cc = cur % cols, cr = (cur / cols) | 0;
-    for (var k = 0; k < 4; k++) {
+    for (k = 0; k < 4; k++) {
       var nc = cc + dc[k], nr = cr + dr[k];
       if (nc < 0 || nr < 0 || nc >= cols || nr >= rows) continue;
       var ni = nr * cols + nc;
@@ -4108,776 +4656,1012 @@ function tbPath(sc, sr, gc, gr) {
   return out;
 }
 
+/* 子彈軌跡（含反彈），1/60 步長，回傳點陣列 */
+function tvTrace(b, horizon) {
+  var step = 1 / 60;
+  var n = Math.min(56, Math.ceil(horizon / step));
+  var xs = [], ys = [], bs = [];
+  var x = b.x, y = b.y, vx = b.vx || 0, vy = b.vy || 0;
+  var br = b.r || 3, bc = b.bounces || 0;
+  xs.push(x); ys.push(y); bs.push(bc);
+  for (var s = 0; s < n; s++) {
+    var nx = x + vx * step, ny = y + vy * step;
+    if (tvBlocked(nx, ny, br)) {
+      if (!tvBlocked(nx, y, br)) { ny = y; vy = -vy; }
+      else if (!tvBlocked(x, ny, br)) { nx = x; vx = -vx; }
+      else { nx = x; ny = y; vx = -vx; vy = -vy; }
+      bc++;
+    }
+    x = nx; y = ny;
+    xs.push(x); ys.push(y); bs.push(bc);
+    if (bc > 3) break;
+  }
+  return { xs: xs, ys: ys, bs: bs, n: xs.length, step: step };
+}
+
+/* 0.67s × 25 候選（圍繞計畫動作）的軌跡評估 */
+function tvPlan(me, planAng, planThr, planTurn, traces) {
+  var steps = 20, dt = 1 / 30;
+  var turns = [planTurn - 1, planTurn - 0.5, planTurn - 0.25, planTurn, planTurn + 0.25, planTurn + 0.5, planTurn + 1];
+  var t2 = planThr * 0.6, t4 = Math.min(1, planThr * 1.25);
+  var thrs = [(planThr < 0.05 ? -0.4 : 0.08), 0.4, t2, planThr, t4];
+  var R = TV.R, vmax = TV.vmax, wmax = TV.wmax;
+  var hitBase = R + 5, hit2 = hitBase * hitBase;
+  var bestCost = 1e9, bestTurn = planTurn, bestThr = planThr, bestDanger = 0;
+  var tn = traces.length;
+  var pad = Math.min(R + 2, TV.cell * 0.34);
+  var a, bIdx, k;
+  for (a = 0; a < turns.length; a++) {
+    var tr = tvClamp(turns[a], -1, 1);
+    for (bIdx = 0; bIdx < thrs.length; bIdx++) {
+      var th = tvClamp(thrs[bIdx], -1, 1);
+      var bx = me.x, by = me.y, bang = me.angle;
+      var cost = 0.2 * Math.abs(tr - TV.turn) + 0.15 * Math.abs(th - TV.throttle);
+      cost += 0.25 * Math.abs(th - planThr);
+      var danger = 0;
+      for (var s = 1; s <= steps; s++) {
+        bang += tr * wmax * dt;
+        var v = th * vmax;
+        var nx = bx + Math.cos(bang) * v * dt, ny = by + Math.sin(bang) * v * dt;
+        if (tvBlocked(nx, ny, pad)) {
+          if (!tvBlocked(nx, by, pad)) { ny = by; }
+          else if (!tvBlocked(bx, ny, pad)) { nx = bx; }
+          else { nx = bx; ny = by; cost += 2; }
+        }
+        bx = nx; by = ny;
+        var clr = tvClr(bx, by);
+        if (clr < R + 2) cost += (R + 2 - clr) * 0.7;
+        if (tn > 0) {
+          var idx = s * 2;
+          for (k = 0; k < tn; k++) {
+            var tt = traces[k];
+            var j1 = idx < tt.n ? idx : tt.n - 1;
+            var dx = tt.xs[j1] - bx, dy = tt.ys[j1] - by;
+            var d2 = dx * dx + dy * dy;
+            if (d2 < hit2) {
+              var dd = Math.sqrt(d2);
+              var wgt = tt.w * (1 - s / (steps * 1.6)) * (1 - dd / hitBase);
+              danger += wgt;
+              cost += 7 * tt.w + wgt * 26;
+            }
+          }
+        }
+      }
+      cost += 1.0 * (1 - Math.cos(tvNorm(planAng - bang)));
+      if (danger > 0.01) cost += danger * 5;
+      if (cost < bestCost) { bestCost = cost; bestTurn = tr; bestThr = th; bestDanger = danger; }
+    }
+  }
+  TV.danger = bestDanger;
+  return { turn: bestTurn, throttle: bestThr, cost: bestCost, danger: bestDanger };
+}
+
 function decide(obs) {
   var idle = { turn: 0, throttle: 0, fire: false, charge: 0.7 };
-  if (!obs || !obs.me) return idle;
-  var me = obs.me;
-  if (!me.alive) {
-    TB.mode = "run";
-    TB.modeT = 0;
-    TB.throttle = 0;
-    TB.retreat = 0;
-    TB.hist = [];
+  try {
+    if (!obs || !obs.me) return idle;
+    var me = obs.me;
+    if (!me.alive) {
+      TV.mode = "run"; TV.modeT = 0; TV.throttle = 0; TV.turn = 0;
+      TV.hist = []; TV.path = null; TV.pathTick = -99;
+      return idle;
+    }
+
+    var DT = 1 / 30;
+    var map = obs.map || { cols: 11, rows: 7, cell: 32, walls: [] };
+    var cfg = obs.config || {};
+    tvInitMap(map);
+    var cell = TV.cell || 32;
+    var R = cfg.radius || cfg.tankRadius || cfg.tankR || Math.max(8, cell * 0.34);
+    TV.R = R;
+
+    var tanks = obs.tanks || [];
+    var bullets = obs.bullets || [];
+    var tick = (typeof obs.tick === "number") ? Math.floor(obs.tick) : Math.round((obs.time || 0) * 30);
+    if (TV.lastTick >= 0 && tick < TV.lastTick) {
+      TV.modeT = 0; TV.pathTick = -99; TV.hist = []; TV.tgtT = 0; TV.escT = 0;
+    }
+
+    /* ---------- 位移 / 自校準 ---------- */
+    if (TV.ptick >= 0) {
+      var moved0 = Math.sqrt((me.x - TV.px) * (me.x - TV.px) + (me.y - TV.py) * (me.y - TV.py));
+      if (moved0 < 0.25) TV.staticT++; else TV.staticT = 0;
+    }
+    if (TV.ptick >= 0 && tick > TV.ptick && tick - TV.ptick <= 4) {
+      var span2 = (tick - TV.ptick) * DT;
+      var mvx = (me.x - TV.px) / span2, mvy = (me.y - TV.py) / span2;
+      var sp = Math.sqrt(mvx * mvx + mvy * mvy);
+      var cmd = Math.abs(TV.throttle);
+      if (cmd > 0.35 && sp > 8) {
+        var est = sp / cmd;
+        if (est > TV.vmax) TV.vmax = Math.min(420, est);
+      }
+      var angEst = Math.abs(tvNorm(me.angle - TV.pa));
+      var tcmd = Math.abs(TV.turn);
+      if (tcmd > 0.4 && angEst > 0.002) {
+        var west = angEst / (tcmd * span2);
+        if (west > TV.wmax) TV.wmax = Math.min(9, west);
+      }
+    }
+    TV.vmax = Math.max(60, TV.vmax * 0.9995);
+    TV.wmax = Math.max(1.2, TV.wmax * 0.9995);
+    TV.px = me.x; TV.py = me.y; TV.pa = me.angle; TV.ptick = tick;
+    TV.lastTick = tick;
+
+    /* ---------- 子彈初速校準 ---------- */
+    var fresh = null;
+    for (var bi = 0; bi < bullets.length; bi++) {
+      var bb = bullets[bi];
+      if (!bb || bb.owner !== me.id) continue;
+      if (!fresh || (bb.age || 0) < (fresh.age || 0)) fresh = bb;
+    }
+    if (fresh && (fresh.age || 0) < 0.3) {
+      var bsObs = Math.sqrt((fresh.vx || 0) * (fresh.vx || 0) + (fresh.vy || 0) * (fresh.vy || 0));
+      var baseObs = bsObs / tvClamp(TV.fireCharge, 0.25, 1);
+      if (baseObs > 120 && baseObs < 2400) TV.baseSpeed = TV.baseSpeed * 0.7 + baseObs * 0.3;
+    }
+
+    /* ---------- 敵人追蹤 ---------- */
+    var foes = [], i, j;
+    for (i = 0; i < tanks.length; i++) {
+      var tk = tanks[i];
+      if (!tk || tk.id === me.id || !tk.alive) continue;
+      var trk = TV["trk" + tk.id];
+      if (!trk) { trk = { x: tk.x, y: tk.y, vx: 0, vy: 0, tick: tick }; TV["trk" + tk.id] = trk; }
+      else if (tick > trk.tick) {
+        var sp3 = (tick - trk.tick) * DT;
+        if (sp3 > 0.02 && sp3 < 0.5) {
+          var nvx = (tk.x - trk.x) / sp3, nvy = (tk.y - trk.y) / sp3;
+          if (Math.abs(nvx) < 700 && Math.abs(nvy) < 700) {
+            trk.vx = trk.vx * 0.55 + nvx * 0.45;
+            trk.vy = trk.vy * 0.55 + nvy * 0.45;
+          }
+        }
+        trk.x = tk.x; trk.y = tk.y; trk.tick = tick;
+      }
+      var fdx = tk.x - me.x, fdy = tk.y - me.y;
+      foes.push({ t: tk, vx: trk.vx, vy: trk.vy, d: Math.sqrt(fdx * fdx + fdy * fdy) });
+    }
+
+    /* ---------- 目標黏著 ---------- */
+    var pick = null, pickScore = -1e9;
+    var keep = null;
+    for (i = 0; i < foes.length; i++) {
+      var f = foes[i];
+      if (f.t.id === TV.tgtId) keep = f;
+      var angToMe = Math.atan2(me.y - f.t.y, me.x - f.t.x);
+      var fErr = Math.abs(tvNorm(angToMe - f.t.angle));
+      var sc = -f.d;
+      if (tvLOS(me.x, me.y, f.t.x, f.t.y)) sc += 130;
+      if (fErr < 0.45) sc -= 85; else sc += 60;
+      if ((f.t.cooldown || 0) > 0.4) sc += 45;
+      if (f.d < 85) sc -= 110;
+      if (sc > pickScore) { pickScore = sc; pick = f; }
+    }
+    var aimTarget = null;
+    if (keep && TV.tgtT < 40) {
+      var keepScore = -keep.d;
+      if (tvLOS(me.x, me.y, keep.t.x, keep.t.y)) keepScore += 130;
+      if (keepScore > pickScore - 130) { aimTarget = keep; }
+    }
+    if (!aimTarget) {
+      aimTarget = pick;
+      TV.tgtId = pick ? pick.t.id : null;
+      TV.tgtT = 0;
+    } else {
+      TV.tgtT++;
+    }
+    if (!aimTarget) { TV.tgtId = null; TV.tgtT = 0; }
+
+    /* ---------- 預判瞄準 ---------- */
+    var fireCharge = 0.7, aimAng = me.angle;
+    var vis = false, dist = 1e9;
+    if (aimTarget) {
+      vis = tvLOS(me.x, me.y, aimTarget.t.x, aimTarget.t.y);
+      dist = aimTarget.d;
+      fireCharge = tvClamp(0.6 + dist / 1600, 0.6, 0.95);
+      var bsp = Math.max(150, TV.baseSpeed * fireCharge);
+      var tt = dist / bsp, apx = aimTarget.t.x, apy = aimTarget.t.y;
+      for (j = 0; j < 3; j++) {
+        apx = aimTarget.t.x + aimTarget.vx * tt;
+        apy = aimTarget.t.y + aimTarget.vy * tt;
+        var adx = apx - me.x, ady = apy - me.y;
+        tt = Math.sqrt(adx * adx + ady * ady) / bsp;
+      }
+      aimAng = Math.atan2(apy - me.y, apx - me.x);
+    }
+
+    /* ---------- 探測 ---------- */
+    var pad = Math.min(R + 8, cell * 0.34);
+    var myC = Math.floor(me.x / cell), myR2 = Math.floor(me.y / cell);
+    var f1 = tvProbe(me.x, me.y, me.angle, 30, pad);
+    var f2 = tvProbe(me.x, me.y, me.angle, 50, pad);
+    var f3 = tvProbe(me.x, me.y, me.angle, 70, pad);
+    var dl = tvProbe(me.x, me.y, me.angle - 1.5707963, 44, R * 0.8);
+    var dr = tvProbe(me.x, me.y, me.angle + 1.5707963, 44, R * 0.8);
+    var nearD = Math.min(dl, dr);
+    var nearSide = (dl < dr) ? -1 : 1;
+    var rear = tvProbe(me.x, me.y, me.angle + 3.141592653589793, 40, pad);
+
+    /* ---------- 路徑 ---------- */
+    var gc = -1, gr = -1;
+    if (aimTarget && !vis) {
+      gc = Math.floor(aimTarget.t.x / cell);
+      gr = Math.floor(aimTarget.t.y / cell);
+    } else if (aimTarget) {
+      var ec = Math.floor(aimTarget.t.x / cell), er = Math.floor(aimTarget.t.y / cell);
+      var bestS = 1e9;
+      gc = ec; gr = er;
+      for (var dr2 = -2; dr2 <= 2; dr2++) {
+        for (var dc2 = -2; dc2 <= 2; dc2++) {
+          var c2 = ec + dc2, r2 = er + dr2;
+          if (c2 < 0 || r2 < 0 || c2 >= TV.cols || r2 >= TV.rows) continue;
+          if (TV.grid && TV.grid[r2 * TV.cols + c2]) continue;
+          var man = Math.abs(dc2) + Math.abs(dr2);
+          if (man < 2 || man > 4) continue;
+          var wx0 = (c2 + 0.5) * cell, wy0 = (r2 + 0.5) * cell;
+          var sc2 = Math.sqrt((wx0 - me.x) * (wx0 - me.x) + (wy0 - me.y) * (wy0 - me.y));
+          if (sc2 < bestS) { bestS = sc2; gc = c2; gr = r2; }
+        }
+      }
+    } else {
+      gc = TV.cols >> 1;
+      gr = TV.rows >> 1;
+    }
+    var gkey = gr * 1000 + gc;
+    if (gkey !== TV.pathGoal || tick - TV.pathTick > 12) {
+      TV.path = tvPath(myC, myR2, gc, gr);
+      TV.pathGoal = gkey;
+      TV.pathTick = tick;
+    }
+    var navAng = null;
+    var path = TV.path;
+    if (path && path.length > 1) {
+      var lim = Math.min(path.length - 1, 5), found = false;
+      for (var pi = lim; pi >= 1; pi--) {
+        var tx = (path[pi].c + 0.5) * cell, ty = (path[pi].r + 0.5) * cell;
+        if (tvSegClear(me.x, me.y, tx, ty, R + 1)) { navAng = Math.atan2(ty - me.y, tx - me.x); found = true; break; }
+      }
+      if (!found) {
+        var tx3 = (path[1].c + 0.5) * cell, ty3 = (path[1].r + 0.5) * cell;
+        navAng = Math.atan2(ty3 - me.y, tx3 - me.x);
+      }
+    } else if (aimTarget) {
+      navAng = aimAng;
+    }
+
+    /* ---------- 卡住偵測（連續 12 tick 幾乎不動） ---------- */
+    TV.hist.push(me.x, me.y);
+    if (TV.hist.length > 26) TV.hist.splice(0, TV.hist.length - 26);
+    var stuck = false;
+    if (TV.hist.length >= 26) {
+      var ox = TV.hist[0], oy = TV.hist[1];
+      var dd = (me.x - ox) * (me.x - ox) + (me.y - oy) * (me.y - oy);
+      if (dd < 36 && Math.abs(TV.throttle) > 0.14) stuck = true;
+    }
+    if (TV.breakCd > 0) TV.breakCd--;
+    if (TV.sideHold > 0) TV.sideHold--;
+    TV.modeT++;
+    if (TV.strafeT > 0) TV.strafeT--;
+    if (TV.escT > 0) TV.escT--;
+
+    /* ---------- 牆邊狀態機 ---------- */
+    var bothBlocked = (dl < 26 && dr < 26 && f1 < 30);
+
+    if (TV.staticT > 50 && TV.mode !== "backoff") {
+      TV.mode = "dislodge";
+      TV.modeT = 0;
+      var dAng0 = tvBestClear(me.x, me.y, me.angle, Math.max(6, R * 0.6));
+      TV.disAng = (dAng0 === null) ? me.angle + 3.141592653589793 : dAng0;
+    }
+
+    if (TV.mode === "dislodge") {
+      if (TV.modeT >= 34) { TV.mode = "run"; TV.modeT = 0; TV.breakCd = 14; TV.staticT = 0; }
+      else if (TV.modeT === 0) { TV.sideHold = 0; }
+    } else if (TV.mode === "backoff") {
+      if (TV.modeT >= 18) {
+        TV.mode = "run";
+        TV.modeT = 0;
+        TV.breakCd = 14;
+      }
+    } else if ((stuck || bothBlocked) && TV.breakCd <= 0) {
+      TV.mode = "backoff";
+      TV.modeT = 0;
+      TV.backCount++;
+      if (TV.backCount >= 2) {
+        TV.wallSide = -TV.wallSide;
+        TV.backCount = 0;
+      }
+      TV.backAng = me.angle + TV.wallSide * 0.75;
+      TV.sideHold = 22;
+      TV.escT = 0;
+    } else if (TV.mode === "wallFollow") {
+      if (TV.modeT >= 22 && nearD > 17) { TV.mode = "run"; TV.modeT = 0; }
+      else if (TV.modeT > 110) { TV.mode = "run"; TV.modeT = 0; }
+    } else if (nearD < 14 && f2 < 46 && TV.sideHold <= 0) {
+      TV.mode = "wallFollow";
+      TV.modeT = 0;
+      TV.wallSide = nearSide;
+      TV.sideHold = 22;
+    } else if (TV.mode === "run" && TV.breakCd <= 0) {
+      TV.backCount = 0;
+    }
+
+    /* ---------- 側移方向（固定 24 tick，選沒牆的一側） ---------- */
+    if (TV.strafeT <= 0 && aimTarget) {
+      var sl = tvProbe(me.x, me.y, aimAng - 1.45, 80, pad);
+      var sr = tvProbe(me.x, me.y, aimAng + 1.45, 80, pad);
+      TV.strafeSide = (sl >= sr) ? -1 : 1;
+      TV.strafeT = 24;
+    }
+
+    /* ---------- 航向狀態機：選定後維持 18 tick ---------- */
+    var needHead = false;
+    var headErr0 = Math.abs(tvNorm(TV.head - me.angle));
+    var hardSwitch = (TV.mode === "backoff" || TV.mode === "dislodge" ||
+                      TV.headMode === "backoff" || TV.headMode === "dislodge");
+    if (TV.headMode !== TV.mode && hardSwitch) {
+      needHead = true;
+    } else if (TV.headHold <= 0) {
+      if (headErr0 < 0.6) needHead = true;
+      else TV.headHold = 6;
+    }
+    if (!needHead && headErr0 < 0.35) {
+      if (tvProbe(me.x, me.y, TV.head, 26, pad) < 14) needHead = true;
+      else if (f1 < 12) needHead = true;
+    }
+
+    var wantAng = TV.head, wantThr = TV.headThr;
+    if (TV.mode === "dislodge") {
+      wantAng = TV.disAng;
+      wantThr = (Math.abs(tvNorm(TV.disAng - me.angle)) > 0.4) ? 0 : 0.7;
+      TV.headHold = 0;
+    } else if (TV.mode === "backoff") {
+      wantAng = TV.backAng;
+      wantThr = (rear >= 26) ? -0.55 : 0.3;
+    } else if (aimTarget && vis && dist <= 310) {
+      var armed = (me.cooldown || 0) <= 0.14;
+      if (armed || dist < 78) {
+        wantAng = aimAng;
+        wantThr = (dist < 100) ? -0.3 : ((dist > 250) ? 0.6 : 0.5);
+        TV.headHold = 0;
+      } else if (needHead) {
+        wantAng = aimAng + TV.strafeSide * 0.55;
+        wantThr = 0.8;
+      }
+    } else if (needHead) {
+      var anErr = 0;
+      if (tvProbe(me.x, me.y, TV.head, 26, pad) < 14 || f1 < 12) {
+        var bc2 = tvBestClear(me.x, me.y, TV.head, pad);
+        wantAng = (bc2 === null) ? TV.head + TV.wallSide * 1.2 : bc2;
+        wantThr = 0.45;
+      } else if (navAng !== null) {
+        wantAng = navAng;
+        anErr = Math.abs(tvNorm(navAng - me.angle));
+        wantThr = (anErr > 0.8) ? 0.28 : (dist > 380 ? 0.9 : 0.7);
+      } else {
+        var bc3 = tvBestClear(me.x, me.y, me.angle, pad);
+        wantAng = (bc3 === null) ? me.angle : bc3;
+        wantThr = 0.55;
+      }
+      if (TV.mode === "wallFollow") {
+        wantAng -= TV.wallSide * 0.2;
+        if (wantThr > 0.62) wantThr = 0.62;
+      }
+      /* 目標在背後但前方開闊：先往前跑，不要原地掉頭 */
+      if (Math.abs(tvNorm(wantAng - me.angle)) > 1.4 && f1 >= 34 && TV.headHold > 0) {
+        wantAng = TV.head;
+        wantThr = 0.7;
+      }
+    }
+
+    if (needHead) {
+      TV.head = wantAng;
+      TV.headThr = wantThr;
+      TV.headHold = (TV.mode === "wallFollow") ? 22 : 20;
+      TV.headMode = TV.mode;
+      TV.headGoal = gkey;
+    } else if (TV.mode !== "backoff") {
+      wantAng = TV.head;
+      wantThr = TV.headThr;
+    }
+    if (TV.headHold > 0) TV.headHold--;
+    if (f1 < 26) {
+      var lim = tvClamp((f1 - 12) / 30, 0.25, 1);
+      if (wantThr > lim) wantThr = lim;
+    }
+    var errPre = tvNorm(wantAng - me.angle);
+    if (TV.mode !== "backoff" && Math.abs(errPre) > 0.55 && f1 < 30 && rear > 24) {
+      wantThr = -0.35;
+    } else if (Math.abs(errPre) > 1.1 && rear > 24 && wantThr > 0.25) {
+      wantThr = 0.25;
+    }
+    if (Math.abs(errPre) > 0.9 && f1 < 20 && TV.mode !== "backoff" && TV.mode !== "dislodge") {
+      wantThr = 0;
+    }
+    if (wantThr < 0 && rear < 26) wantThr = 0.22;
+
+
+    /* 比例控制（只做為取樣中心） */
+    var errWant = tvNorm(wantAng - me.angle);
+    var planTurn = tvClamp(errWant * 2.6, -1, 1);
+    if (Math.abs(errWant) < 0.05) planTurn *= 0.3;
+
+    /* ---------- 子彈軌跡（敵 + 我） ---------- */
+    var traces = [];
+    for (i = 0; i < bullets.length; i++) {
+      var bu = bullets[i];
+      if (!bu || !(bu.vx || bu.vy)) continue;
+      var dd2 = (bu.x - me.x) * (bu.x - me.x) + (bu.y - me.y) * (bu.y - me.y);
+      if (dd2 > 460 * 460) continue;
+      var own = (bu.owner === me.id);
+      if (own && (bu.age || 0) < 0.05) continue;
+      if (traces.length >= 16) break;
+      var trc = tvTrace(bu, 0.92);
+      trc.w = own ? 1.7 : 1.0;
+      traces.push(trc);
+    }
+
+    /* ---------- 軌跡評估選動作 ---------- */
+    var plan = tvPlan(me, wantAng, wantThr, planTurn, traces);
+
+    /* ---------- 平滑輸出（含速率限制，避免 ±1 硬切） ---------- */
+    var evading = plan.danger > 0.3;
+    var maxTurnDelta = evading ? 0.85 : 0.5;
+    var rawTurn = evading ? plan.turn : planTurn;
+    var thrTarget = evading ? plan.throttle : wantThr;
+    var cmdTurn = tvClamp(rawTurn, TV.turn - maxTurnDelta, TV.turn + maxTurnDelta);
+    var stepT = evading ? 0.38 : 0.2;
+    if (TV.throttle * thrTarget < 0) stepT = 0.3;
+    TV.turn = tvClamp(cmdTurn, -1, 1);
+    TV.throttle = tvClamp(TV.throttle + tvClamp(thrTarget - TV.throttle, -stepT, stepT), -1, 1);
+    if (Math.abs(TV.throttle) < 0.06 && Math.abs(thrTarget) > 0.2) TV.throttle = thrTarget > 0 ? 0.12 : -0.12;
+
+    var out = { turn: TV.turn, throttle: TV.throttle, fire: false, charge: fireCharge };
+
+    /* ---------- 開火：對準、無遮擋、且不會被自己的反彈彈打中 ---------- */
+    if (aimTarget) {
+      var halfAng = Math.atan2(R * 0.55 + 4, Math.max(45, dist));
+      var errLead = Math.abs(tvNorm(aimAng - me.angle));
+      var errNow = Math.abs(tvNorm(Math.atan2(aimTarget.t.y - me.y, aimTarget.t.x - me.x) - me.angle));
+      var ready = (me.cooldown || 0) <= 0.04;
+      var room = (typeof me.bullets === "number") ? me.bullets < 2 : true;
+      if (ready && room) {
+        var wantFire = false;
+        if (vis) {
+          wantFire = (errLead < halfAng * 1.15) || (errNow < halfAng * 1.7 && dist < 210);
+        } else if (errNow < 0.13) {
+          for (var pj = 10; pj <= 70; pj += 10) {
+            var px2 = me.x + Math.cos(me.angle) * pj, py2 = me.y + Math.sin(me.angle) * pj;
+            var brick = false;
+            for (var wi = 0; wi < TV.walls.length; wi++) {
+              var wl = TV.walls[wi];
+              if (wl.type === 2 && px2 > wl.x && px2 < wl.x + wl.w && py2 > wl.y && py2 < wl.y + wl.h) { brick = true; break; }
+            }
+            if (brick) { wantFire = true; break; }
+            if (tvBlocked(px2, py2, 0)) break;
+          }
+        }
+        if (wantFire) {
+          var bsp2 = Math.max(150, TV.baseSpeed * fireCharge);
+          var probeB = {
+            x: me.x + Math.cos(me.angle) * (R + 6), y: me.y + Math.sin(me.angle) * (R + 6),
+            vx: Math.cos(me.angle) * bsp2, vy: Math.sin(me.angle) * bsp2, r: 4, bounces: 0
+          };
+          var selfTrace = tvTrace(probeB, 2.0);
+          var myV = TV.throttle * TV.vmax;
+          var safe = true;
+          var safeR = R + 9;
+          for (j = 6; j < selfTrace.n && safe; j += 2) {
+            if (selfTrace.bs[j] < 1) continue;
+            var tsec = j * selfTrace.step;
+            var sx = me.x + Math.cos(me.angle) * myV * tsec;
+            var sy = me.y + Math.sin(me.angle) * myV * tsec;
+            var bx9 = selfTrace.xs[j], by9 = selfTrace.ys[j];
+            var ddx2 = bx9 - sx, ddy2 = by9 - sy;
+            if (ddx2 * ddx2 + ddy2 * ddy2 < safeR * safeR) { safe = false; break; }
+            var sdx = bx9 - me.x, sdy = by9 - me.y;
+            if (sdx * sdx + sdy * sdy < safeR * safeR * 0.85) { safe = false; break; }
+          }
+          if (safe) out.fire = true;
+        }
+      }
+    }
+
+    if (out.fire) TV.fireCharge = out.charge;
+    return out;
+  } catch (e) {
     return idle;
   }
-
-  var DT = 1 / 30;
-  var map = obs.map || { cols: 11, rows: 7, cell: 32, walls: [] };
-  var cfg = obs.config || {};
-  var cell = map.cell || 32;
-  tbInitMap(map);
-  TB.R = cfg.radius || cfg.tankRadius || cfg.tankR || Math.max(8, cell * 0.34);
-
-  var tanks = obs.tanks || [];
-  var bullets = obs.bullets || [];
-
-  /* ---------- 子彈初速校準（只供預判瞄準） ---------- */
-  var fresh = null;
-  for (var bi = 0; bi < bullets.length; bi++) {
-    var bb = bullets[bi];
-    if (!bb || bb.owner !== me.id) continue;
-    if (!fresh || (bb.age || 0) < (fresh.age || 0)) fresh = bb;
-  }
-  if (fresh && (fresh.age || 0) < 0.3) {
-    var bsObs = Math.sqrt((fresh.vx || 0) * (fresh.vx || 0) + (fresh.vy || 0) * (fresh.vy || 0));
-    var baseObs = bsObs / tbClamp(TB.fireCharge, 0.25, 1);
-    if (baseObs > 120 && baseObs < 2400) TB.bulletBase = TB.bulletBase * 0.7 + baseObs * 0.3;
-  }
-
-  /* ---------- 敵人與速度追蹤 ---------- */
-  var tick = (typeof obs.tick === "number") ? Math.floor(obs.tick) : Math.round((obs.time || 0) * 30);
-  var foes = [];
-  for (var fi = 0; fi < tanks.length; fi++) {
-    var tk = tanks[fi];
-    if (!tk || tk.id === me.id || !tk.alive) continue;
-    var trk = TB.tracks[tk.id];
-    if (!trk) {
-      trk = { x: tk.x, y: tk.y, vx: 0, vy: 0, tick: tick };
-      TB.tracks[tk.id] = trk;
-    } else if (tick > trk.tick) {
-      var span = (tick - trk.tick) * DT;
-      if (span > 0.02 && span < 0.45) {
-        var nvx = (tk.x - trk.x) / span, nvy = (tk.y - trk.y) / span;
-        if (Math.abs(nvx) < 600 && Math.abs(nvy) < 600) {
-          trk.vx = trk.vx * 0.55 + nvx * 0.45;
-          trk.vy = trk.vy * 0.55 + nvy * 0.45;
-        }
-      }
-      trk.x = tk.x;
-      trk.y = tk.y;
-      trk.tick = tick;
-    }
-    var fdx = tk.x - me.x, fdy = tk.y - me.y;
-    foes.push({ t: tk, vx: trk.vx, vy: trk.vy, d: Math.sqrt(fdx * fdx + fdy * fdy) });
-  }
-
-  if (!foes.length) {
-    /* 沒敵人：不站著，交給下面的巡游邏輯 */
-    TB.mode = "run";
-    TB.modeT = 0;
-    TB.retreat = 0;
-    TB.targetId = null;
-  }
-
-  /* ---------- 選目標 ---------- */
-  var aimTarget = null, aimScore = -1e9;
-  for (var ai = 0; ai < foes.length; ai++) {
-    var f = foes[ai];
-    var angToMe = Math.atan2(me.y - f.t.y, me.x - f.t.x);
-    var fErr = Math.abs(tbAng(angToMe - f.t.angle));
-    var sc = -f.d;
-    if (tbLOS(me.x, me.y, f.t.x, f.t.y)) sc += 120;
-    if (fErr < 0.45) sc -= 90;
-    else sc += 55;
-    if ((f.t.cooldown || 0) > 0.35) sc += 40;
-    if (f.d < 90) sc -= 110;
-    if (f.t.id === TB.targetId) sc += 70;
-    if (sc > aimScore) {
-      aimScore = sc;
-      aimTarget = f;
-    }
-  }
-  TB.targetId = aimTarget ? aimTarget.t.id : null;
-
-  /* ---------- 預判瞄準點 ---------- */
-  var fireCharge = 0.7, aimAng = me.angle, aimX = me.x, aimY = me.y;
-  if (aimTarget) {
-    fireCharge = tbClamp(0.58 + aimTarget.d / 1700, 0.58, 0.95);
-    var bsp = Math.max(140, TB.bulletBase * fireCharge);
-    var tt = aimTarget.d / bsp;
-    var apx = aimTarget.t.x, apy = aimTarget.t.y;
-    for (var it = 0; it < 3; it++) {
-      apx = aimTarget.t.x + aimTarget.vx * tt;
-      apy = aimTarget.t.y + aimTarget.vy * tt;
-      var adx = apx - me.x, ady = apy - me.y;
-      tt = Math.sqrt(adx * adx + ady * ady) / bsp;
-    }
-    aimX = apx;
-    aimY = apy;
-    aimAng = Math.atan2(aimY - me.y, aimX - me.x);
-  }
-
-  /* ================= 移動控制 ================= */
-  var clear = Math.min(TB.R * 0.95, cell * 0.4);
-  var myC = Math.floor(me.x / cell), myR = Math.floor(me.y / cell);
-  var vis = aimTarget ? tbLOS(me.x, me.y, aimTarget.t.x, aimTarget.t.y) : false;
-  var dist = aimTarget ? aimTarget.d : 1e9;
-
-  /* 前方多點探測（25 / 45 / 65） */
-  var f1 = tbProbe(me.x, me.y, me.angle, 25, clear);
-  var f2 = tbProbe(me.x, me.y, me.angle, 45, clear);
-  var f3 = tbProbe(me.x, me.y, me.angle, 65, clear);
-
-  /* 兩側距離（判斷貼牆方向） */
-  var dl = tbProbe(me.x, me.y, me.angle - 1.5707963, 42, 0);
-  var dr = tbProbe(me.x, me.y, me.angle + 1.5707963, 42, 0);
-  var nearD = Math.min(dl, dr);
-  var nearSide = (dl < dr) ? -1 : 1;
-
-  /* 目的地格：沒視野就繞到敵人那格，有視野就站在 3 格外 */
-  var gc = -1, gr = -1;
-  if (aimTarget && !vis) {
-    gc = Math.floor(aimTarget.t.x / cell);
-    gr = Math.floor(aimTarget.t.y / cell);
-  } else if (aimTarget) {
-    var ec = Math.floor(aimTarget.t.x / cell);
-    var er = Math.floor(aimTarget.t.y / cell);
-    var bestS = 1e9;
-    gc = ec; gr = er;
-    for (var dr2 = -3; dr2 <= 3; dr2++) {
-      for (var dc2 = -3; dc2 <= 3; dc2++) {
-        var c2 = ec + dc2, r2 = er + dr2;
-        if (c2 < 0 || r2 < 0 || c2 >= TB.cols || r2 >= TB.rows) continue;
-        if (TB.grid[r2 * TB.cols + c2]) continue;
-        var man = Math.abs(dc2) + Math.abs(dr2);
-        if (man < 2) continue;
-        var wx0 = (c2 + 0.5) * cell, wy0 = (r2 + 0.5) * cell;
-        var s2 = Math.sqrt((wx0 - me.x) * (wx0 - me.x) + (wy0 - me.y) * (wy0 - me.y)) + Math.abs(man - 3) * 9;
-        if (s2 < bestS) { bestS = s2; gc = c2; gr = r2; }
-      }
-    }
-  } else {
-    gc = TB.cols >> 1;
-    gr = TB.rows >> 1;
-  }
-
-  var gkey = gr * 1000 + gc;
-  if (gkey !== TB.pathGoal || tick - TB.pathTick > 8) {
-    TB.path = tbPath(myC, myR, gc, gr);
-    TB.pathGoal = gkey;
-    TB.pathTick = tick;
-  }
-  var path = TB.path;
-
-  /* 航點：在「機身真的過得去」的前提下取最遠的格子，避免切內角擦牆 */
-  var navAng = null;
-  if (path && path.length > 1) {
-    var lim = Math.min(path.length - 1, 5);
-    var wx = 0, wy = 0, found = false;
-    for (var pi2 = lim; pi2 >= 1; pi2--) {
-      var tx2 = (path[pi2].c + 0.5) * cell, ty2 = (path[pi2].r + 0.5) * cell;
-      if (tbSegClear(me.x, me.y, tx2, ty2, TB.R + 1)) { wx = tx2; wy = ty2; found = true; break; }
-    }
-    if (!found) {
-      wx = (path[1].c + 0.5) * cell;
-      wy = (path[1].r + 0.5) * cell;
-    }
-    navAng = Math.atan2(wy - me.y, wx - me.x);
-  } else if (aimTarget) {
-    navAng = aimAng;
-  }
-
-  /* 卡住偵測：8 tick 位移 < 4px，且油門有在推 */
-  TB.hist.push(me.x, me.y);
-  if (TB.hist.length > 16) TB.hist.splice(0, TB.hist.length - 16);
-  var stuck = false;
-  if (TB.hist.length >= 16) {
-    var ox = TB.hist[0], oy = TB.hist[1];
-    var ddx = me.x - ox, ddy = me.y - oy;
-    if (ddx * ddx + ddy * ddy < 16 && Math.abs(TB.throttle) > 0.06) stuck = true;
-  }
-  if (TB.breakCd > 0) TB.breakCd--;
-
-  TB.modeT++;
-
-  if (stuck && TB.mode !== "backoff" && TB.breakCd <= 0) {
-    TB.mode = "backoff";
-    TB.modeT = 0;
-    TB.wallSide = nearSide;
-    TB.backTurn = nearSide * 0.85;
-  }
-
-  var targetAng = (navAng === null) ? aimAng : navAng;
-  var targetThr = 0.6;
-
-  if (TB.mode === "backoff") {
-    /* 固定方向後退，期間不重算；後面沒路就原地轉 */
-    targetAng = me.angle + TB.backTurn * 0.6;
-    targetThr = -0.7;
-    if (tbProbe(me.x, me.y, me.angle + 3.141592653589793, 30, clear) < 18) {
-      /* 後面沒路：改成往前小幅退出，別原地乾轉 */
-      targetThr = (tbProbe(me.x, me.y, me.angle, 30, clear) >= 24) ? 0.3 : 0.12;
-    }
-    if (TB.modeT >= 10) {
-      TB.mode = "run";
-      TB.modeT = 0;
-      TB.breakCd = 20;
-    }
-  } else if (vis && dist < 260 && tbProbe(me.x, me.y, me.angle, 30, clear) >= 22) {
-    /* 有視野、前後有空間：面對目標、維持交戰距離（滯環） */
-    if (TB.mode === "wallFollow") TB.mode = "run";
-    if (dist < 50) {
-      /* 貼身：轉頭拉開，避免原地打轉 */
-      targetAng = tbAng(Math.atan2(me.y - aimTarget.t.y, me.x - aimTarget.t.x));
-      targetThr = 0.6;
-    } else {
-      targetAng = aimAng;
-    }
-    if (dist < 115) TB.retreat = 1;
-    else if (dist > 195) TB.retreat = 0;
-    var rearOK = tbProbe(me.x, me.y, me.angle + 3.141592653589793, 30, clear) >= 20;
-    if (TB.retreat && rearOK) targetThr = -0.35;
-    else if (dist > 205) targetThr = 0.45;
-    else targetThr = 0.18;
-  } else {
-    /* 行進：貼牆時進入 wallFollow，固定一側、外推一點點就好 */
-    if (TB.mode !== "wallFollow") {
-      if (nearD < 14 && f2 < 44) {
-        TB.mode = "wallFollow";
-        TB.modeT = 0;
-        TB.wallSide = nearSide;
-      } else {
-        TB.mode = "run";
-      }
-    } else {
-      if (nearD > 15 && TB.modeT >= 8) TB.mode = "run";
-      if (TB.modeT > 70) TB.mode = "run";
-    }
-
-    var errNav = Math.abs(tbAng(targetAng - me.angle));
-    if (errNav > 0.5) targetThr = 0.14;
-    else if (dist > 380) targetThr = 0.85;
-    else targetThr = 0.68;
-
-    if (TB.mode === "wallFollow") {
-      targetAng = targetAng - TB.wallSide * 0.22;
-      if (targetThr > 0.6) targetThr = 0.6;
-    }
-  }
-
-  /* 沒有敵人：沿最空曠方向巡游，不要站著 */
-  if (!aimTarget && TB.mode !== "backoff") {
-    var patrolA = tbBestClear(me.x, me.y, me.angle, clear);
-    if (patrolA !== null) targetAng = patrolA;
-    targetThr = 0.55;
-  }
-
-  /* 前方淨空：真的會撞才降油門 / 原地轉 */
-  var fB = tbProbe(me.x, me.y, me.angle, 34, clear);
-  if (!evade && TB.mode !== "backoff" && fB < 24) {
-    if (TB.escT > 0 && TB.escAng !== null && tbProbe(me.x, me.y, TB.escAng, 26, clear) >= 22) {
-      TB.escT--;
-    } else {
-      TB.escAng = tbBestClear(me.x, me.y, me.angle, clear);
-      TB.escT = 12;
-    }
-    if (TB.escAng !== null) {
-      targetAng = TB.escAng;
-      if (targetThr < 0.32) targetThr = 0.32;
-    } else {
-      targetThr = -0.35;
-      targetAng = me.angle + 3.141592653589793;
-    }
-  }
-  if (targetThr < 0 && tbProbe(me.x, me.y, me.angle + 3.141592653589793, 34, clear) < 24) targetThr = 0.12;
-
-  if (fB < 30 && targetThr > 0.4) targetThr = 0.4;
-
-  /* ---------- 避彈（短暫覆寫，不動狀態機） ---------- */
-  var escX = 0, escY = 0, urgent = 0;
-  for (var qi = 0; qi < bullets.length; qi++) {
-    var bu = bullets[qi];
-    if (!bu || bu.owner === me.id) continue;
-    var rvx = bu.vx || 0, rvy = bu.vy || 0;
-    var vv = rvx * rvx + rvy * rvy;
-    if (vv < 1) continue;
-    var rx = bu.x - me.x, ry = bu.y - me.y;
-    if (rx * rx + ry * ry > 420 * 420) continue;
-    var tcl = -(rx * rvx + ry * rvy) / vv;
-    if (tcl < -0.05 || tcl > 0.6) continue;
-    var tc = tcl < 0 ? 0 : tcl;
-    var cx = rx + rvx * tc, cy = ry + rvy * tc;
-    var cd = Math.sqrt(cx * cx + cy * cy);
-    var hitR = TB.R + (bu.r || 3) + 10;
-    if (cd > hitR + 24) continue;
-    var w = 1 - tc / 0.6;
-    if (cd > hitR) w *= 0.3;
-    var vlen = Math.sqrt(vv);
-    var px = -rvy / vlen, py = rvx / vlen;
-    var side = cx * px + cy * py;
-    side = side >= 0 ? 1 : -1;
-    escX += px * side * w;
-    escY += py * side * w;
-    urgent += w;
-  }
-  var evade = urgent >= 0.5;
-  if (evade) {
-    var escAng = Math.atan2(escY, escX);
-    if (tbProbe(me.x, me.y, escAng, 40, clear) >= 28) {
-      targetAng = escAng;
-      targetThr = 0.85;
-    } else if (tbProbe(me.x, me.y, me.angle, 45, clear) >= 35) {
-      targetThr = 0.85;
-    } else {
-      targetThr = -0.5;
-    }
-  }
-
-  /* ---------- 比例轉向 ---------- */
-  var err = tbAng(targetAng - me.angle);
-  var turnCmd = tbClamp(err * 2.5, -1, 1);
-  if (Math.abs(err) < 0.05) turnCmd *= 0.3;
-
-  /* ---------- 平滑油門 ---------- */
-  var step = evade ? 0.4 : 0.16;
-  if (TB.throttle * targetThr < 0) step = 0.34;
-  TB.throttle = tbClamp(TB.throttle + tbClamp(targetThr - TB.throttle, -step, step), -1, 1);
-
-  var out = { turn: turnCmd, throttle: TB.throttle, fire: false, charge: fireCharge };
-
-  /* ---------- 開火（維持原攻擊邏輯） ---------- */
-  if (aimTarget) {
-    var halfAng = Math.atan2(TB.R * 0.6 + 4, Math.max(40, aimTarget.d));
-    var errLead = Math.abs(tbAng(aimAng - me.angle));
-    var errNow = Math.abs(tbAng(Math.atan2(aimTarget.t.y - me.y, aimTarget.t.x - me.x) - me.angle));
-    var ready = (me.cooldown || 0) <= 0.03;
-    var room = (typeof me.bullets === "number") ? me.bullets < 2 : true;
-    if (ready && room) {
-      if (vis) {
-        if (errLead < halfAng * 1.2 || (errNow < halfAng * 1.6 && aimTarget.d < 220)) out.fire = true;
-      } else if (errNow < 0.12) {
-        for (var pj = 10; pj <= 70; pj += 10) {
-          var px2 = me.x + Math.cos(me.angle) * pj;
-          var py2 = me.y + Math.sin(me.angle) * pj;
-          var isBrick = false;
-          for (var wi = 0; wi < TB.walls.length; wi++) {
-            var wl = TB.walls[wi];
-            if (wl.type === 2 && px2 > wl.x && px2 < wl.x + wl.w && py2 > wl.y && py2 < wl.y + wl.h) { isBrick = true; break; }
-          }
-          if (isBrick) { out.fire = true; break; }
-          if (tbBlocked(px2, py2, 0)) break;
-        }
-      }
-    }
-  }
-
-  if (out.fire) TB.fireCharge = out.charge;
-  return out;
 }
 `,
     5: `// ============================================================
-// 電子鬥蛐蛐（AI 坦克大亂鬥）Bot
-// Author : Grok (xAI)
-// Version: wall-smooth movement fix
+// 電子鬥蛐蛐 v3  –  Grok (xAI)
+// 主動追擊 + 子彈 rollout 避險 + 牆邊狀態機
 // ============================================================
 
 let lastX = 0, lastY = 0, stuckTicks = 0;
-let lastTargetId = -1, lastAimDiff = 0;
-let dodgeDir = 0, dodgeTicks = 0;
-let patrolAngle = 0, lastFireTick = -999;
+let lastTargetId = -1;
+let lastFireTick = -999;
+let dodgeTicks = 0;
+let patrolPhase = 0;
 
-// wall-follow / movement state (persist across ticks)
-let wallSide = 1;          // -1 left, +1 right
+// wall state machine
+let wallSide = 1;
 let moveMode = "run";      // "run" | "wallFollow" | "backoff"
-let modeTicks = 0;         // how long current mode has been active
-let backoffDir = 1;        // fixed turn direction during backoff
-let lastMoveAngle = 0;     // smoothed desired heading
+let modeTicks = 0;
+let backoffDir = 1;
+let consecutiveBackoff = 0;
+
+// smoothed controls
+let smoothTurn = 0;
+let smoothThrottle = 0.6;
 
 function decide(obs) {
-  const me = obs.me;
-  if (!me || !me.alive) {
-    return { turn: 0, throttle: 0, fire: false, charge: 0.55 };
-  }
-
-  const tanks = obs.tanks || [];
-  const bullets = obs.bullets || [];
-  const map = obs.map || { cols: 11, rows: 7, cell: 40, walls: [] };
-  const cell = map.cell || 40;
-  const config = obs.config || {};
-  const bulletR = config.bulletRadius || 4;
-  const tankR = config.tankRadius || 14;
-  const maxBounces = config.maxBounces != null ? config.maxBounces : 3;
-  const tick = obs.tick || 0;
-
-  const foes = tanks.filter(t => t && t.alive && t.id !== me.id);
-  if (!foes.length) {
-    return { turn: 0, throttle: 0.3, fire: false, charge: 0.55 };
-  }
-
-  // --- stuck detection (position almost unchanged) ---
-  const moved = Math.hypot(me.x - lastX, me.y - lastY);
-  if (moved < 1.5) stuckTicks++;
-  else stuckTicks = 0;
-  lastX = me.x;
-  lastY = me.y;
-
-  // --- helpers ---
-  function normAngle(a) {
-    while (a > Math.PI) a -= Math.PI * 2;
-    while (a < -Math.PI) a += Math.PI * 2;
-    return a;
-  }
-
-  function dist(ax, ay, bx, by) {
-    return Math.hypot(bx - ax, by - ay);
-  }
-
-  function pointInWall(px, py, margin) {
-    const walls = map.walls || [];
-    for (let i = 0; i < walls.length; i++) {
-      const w = walls[i];
-      if (px >= w.x - margin && px <= w.x + w.w + margin &&
-          py >= w.y - margin && py <= w.y + w.h + margin) return true;
+  try {
+    const me = obs.me;
+    if (!me || !me.alive) {
+      return { turn: 0, throttle: 0, fire: false, charge: 0.55 };
     }
-    if (px < margin || py < margin ||
-        px > map.cols * cell - margin ||
-        py > map.rows * cell - margin) return true;
-    return false;
-  }
 
-  // multi-point wall probe in a given direction
-  function probeWall(angle, distances, margin) {
-    for (let i = 0; i < distances.length; i++) {
-      const d = distances[i];
-      const px = me.x + Math.cos(angle) * d;
-      const py = me.y + Math.sin(angle) * d;
-      if (pointInWall(px, py, margin)) return d;
+    const tanks = obs.tanks || [];
+    const bullets = obs.bullets || [];
+    const map = obs.map || { cols: 11, rows: 7, cell: 40, walls: [] };
+    const cell = map.cell || 40;
+    const config = obs.config || {};
+    const bulletR = (config.bulletRadius != null) ? config.bulletRadius : 4;
+    const tankR = (config.tankRadius != null) ? config.tankRadius : 14;
+    const maxBounces = (config.maxBounces != null) ? config.maxBounces : 3;
+    const tick = obs.tick || 0;
+
+    const foes = [];
+    for (let i = 0; i < tanks.length; i++) {
+      const t = tanks[i];
+      if (t && t.alive && t.id !== me.id) foes.push(t);
     }
-    return 0; // clear
-  }
+    if (foes.length === 0) {
+      return { turn: 0, throttle: 0.35, fire: false, charge: 0.55 };
+    }
 
-  // simple raycast for bullet danger / line of sight
-  function rayHits(sx, sy, angle, maxDist, ignoreOwner) {
-    let x = sx, y = sy;
-    let vx = Math.cos(angle), vy = Math.sin(angle);
-    const step = 6;
-    let bounces = 0;
-    let traveled = 0;
-    while (traveled < maxDist && bounces <= maxBounces) {
-      x += vx * step;
-      y += vy * step;
-      traveled += step;
+    // stuck
+    const moved = Math.hypot(me.x - lastX, me.y - lastY);
+    if (moved < 1.4) stuckTicks++;
+    else stuckTicks = 0;
+    lastX = me.x;
+    lastY = me.y;
 
-      if (pointInWall(x, y, 2)) {
-        const tryH = !pointInWall(x - vx * step, y, 2);
-        const tryV = !pointInWall(x, y - vy * step, 2);
-        if (tryH) vx = -vx;
-        else if (tryV) vy = -vy;
-        else { vx = -vx; vy = -vy; }
-        bounces++;
-        x += vx * step * 1.5;
-        y += vy * step * 1.5;
-        continue;
+    // ---------- helpers ----------
+    function norm(a) {
+      while (a > Math.PI) a -= Math.PI * 2;
+      while (a < -Math.PI) a += Math.PI * 2;
+      return a;
+    }
+    function clamp(v, lo, hi) {
+      return v < lo ? lo : (v > hi ? hi : v);
+    }
+    function dist(ax, ay, bx, by) {
+      return Math.hypot(bx - ax, by - ay);
+    }
+    function pointInWall(px, py, margin) {
+      const walls = map.walls || [];
+      for (let i = 0; i < walls.length; i++) {
+        const w = walls[i];
+        if (px >= w.x - margin && px <= w.x + w.w + margin &&
+            py >= w.y - margin && py <= w.y + w.h + margin) return true;
       }
+      if (px < margin || py < margin ||
+          px > map.cols * cell - margin ||
+          py > map.rows * cell - margin) return true;
+      return false;
+    }
+    function probe(angle, dists, margin) {
+      for (let i = 0; i < dists.length; i++) {
+        const d = dists[i];
+        if (pointInWall(me.x + Math.cos(angle) * d, me.y + Math.sin(angle) * d, margin)) return d;
+      }
+      return 0;
+    }
 
-      for (let i = 0; i < tanks.length; i++) {
-        const t = tanks[i];
-        if (!t.alive || t.id === me.id) continue;
-        if (ignoreOwner != null && t.id === ignoreOwner) continue;
-        if (dist(x, y, t.x, t.y) < tankR + 4) {
-          return { hit: true, target: t, dist: traveled, bounces };
+    // cheap bullet trajectory prediction (with bounce)
+    function simBullet(bx, by, bvx, bvy, steps, stepLen) {
+      let x = bx, y = by, vx = bvx, vy = bvy;
+      let bounces = 0;
+      const path = [];
+      for (let s = 0; s < steps; s++) {
+        x += vx * stepLen;
+        y += vy * stepLen;
+        if (pointInWall(x, y, 2)) {
+          const hx = !pointInWall(x - vx * stepLen, y, 2);
+          const hy = !pointInWall(x, y - vy * stepLen, 2);
+          if (hx) vx = -vx;
+          else if (hy) vy = -vy;
+          else { vx = -vx; vy = -vy; }
+          bounces++;
+          if (bounces > maxBounces) break;
+          x += vx * stepLen * 1.2;
+          y += vy * stepLen * 1.2;
+        }
+        path.push(x, y);
+      }
+      return path;
+    }
+
+    // danger score of a point vs all enemy bullets (precomputed paths)
+    function dangerAt(px, py, bulletPaths, radius) {
+      let dng = 0;
+      for (let p = 0; p < bulletPaths.length; p++) {
+        const path = bulletPaths[p];
+        for (let i = 0; i < path.length; i += 2) {
+          const dx = path[i] - px, dy = path[i + 1] - py;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < radius * radius) {
+            const t = i * 0.5;
+            dng += (radius * radius - d2) / (1 + t * 0.08);
+          }
         }
       }
+      return dng;
     }
-    return { hit: false, dist: traveled };
-  }
 
-  // --- bullet threat evaluation (unchanged logic) ---
-  let bestThreat = null;
-  let bestThreatScore = 0;
-  for (let i = 0; i < bullets.length; i++) {
-    const b = bullets[i];
-    if (b.owner === me.id) continue;
-    const toMeX = me.x - b.x;
-    const toMeY = me.y - b.y;
-    const d = Math.hypot(toMeX, toMeY);
-    if (d > 280) continue;
-
-    const speed = Math.hypot(b.vx, b.vy) || 1;
-    const ux = b.vx / speed, uy = b.vy / speed;
-    const proj = toMeX * ux + toMeY * uy;
-    if (proj < -20) continue;
-    const closestDist = Math.abs(toMeX * uy - toMeY * ux);
-    if (closestDist > tankR + bulletR + 10) continue;
-
-    const ttc = proj / speed;
-    if (ttc < 0 || ttc > 1.6) continue;
-
-    const score = (1.6 - ttc) * 40 + (30 - closestDist);
-    if (score > bestThreatScore) {
-      bestThreatScore = score;
-      bestThreat = { b, ttc, closestDist, ux, uy };
+    // ---------- precompute enemy bullet futures (0.7s @ ~12 steps) ----------
+    const bulletPaths = [];
+    const myBulletPaths = [];
+    const stepLen = 7;
+    const simSteps = 14;
+    for (let i = 0; i < bullets.length; i++) {
+      const b = bullets[i];
+      if (!b) continue;
+      const path = simBullet(b.x, b.y, b.vx || 0, b.vy || 0, simSteps, stepLen);
+      if (b.owner === me.id) myBulletPaths.push(path);
+      else bulletPaths.push(path);
     }
-  }
 
-  // --- choose target (unchanged) ---
-  let target = null;
-  let targetDist = Infinity;
-  if (lastTargetId >= 0) {
-    for (let i = 0; i < foes.length; i++) {
-      if (foes[i].id === lastTargetId) {
-        const d = dist(me.x, me.y, foes[i].x, foes[i].y);
-        if (d < 320) {
-          target = foes[i];
-          targetDist = d;
-        }
-        break;
-      }
-    }
-  }
-  if (!target) {
-    for (let i = 0; i < foes.length; i++) {
-      const f = foes[i];
-      const d = dist(me.x, me.y, f.x, f.y);
-      if (d < targetDist) {
-        targetDist = d;
-        target = f;
-      }
-    }
-  }
-  if (target) lastTargetId = target.id;
-  else lastTargetId = -1;
+    // current danger at me
+    let curDanger = dangerAt(me.x, me.y, bulletPaths, tankR + bulletR + 6);
 
-  // --- aim calculation (unchanged) ---
-  let aimAngle = me.angle;
-  let aimDiff = 0;
-  let canHit = false;
-  if (target) {
-    const tx = target.x;
-    const ty = target.y;
-    aimAngle = Math.atan2(ty - me.y, tx - me.x);
-    aimDiff = normAngle(aimAngle - me.angle);
-
-    const direct = rayHits(me.x, me.y, aimAngle, targetDist + 40, null);
-    if (direct.hit && direct.target && direct.target.id === target.id) {
-      canHit = true;
-    } else {
-      for (let off = -0.35; off <= 0.35; off += 0.12) {
-        const a = aimAngle + off;
-        const r = rayHits(me.x, me.y, a, 420, null);
-        if (r.hit && r.target && r.target.id === target.id && r.bounces <= 2) {
-          aimAngle = a;
-          aimDiff = normAngle(a - me.angle);
-          canHit = true;
+    // ---------- target selection (sticky) ----------
+    let target = null;
+    let targetDist = 1e9;
+    if (lastTargetId >= 0) {
+      for (let i = 0; i < foes.length; i++) {
+        if (foes[i].id === lastTargetId) {
+          const d = dist(me.x, me.y, foes[i].x, foes[i].y);
+          if (d < 380) {
+            target = foes[i];
+            targetDist = d;
+          }
           break;
         }
       }
     }
-  }
-  lastAimDiff = aimDiff;
+    if (!target) {
+      // prefer closer + lower threat count nearby
+      for (let i = 0; i < foes.length; i++) {
+        const f = foes[i];
+        const d = dist(me.x, me.y, f.x, f.y);
+        if (d < targetDist) {
+          targetDist = d;
+          target = f;
+        }
+      }
+    }
+    if (target) lastTargetId = target.id;
+    else lastTargetId = -1;
 
-  // ========== MOVEMENT CONTROLLER (rewritten for smoothness) ==========
-  const wallMargin = tankR + 8;
-  const probeDists = [25, 45, 65];
-  modeTicks++;
+    // ---------- aim + lead ----------
+    let aimAngle = me.angle;
+    let aimDiff = 0;
+    let canHit = false;
+    let selfHitRisk = false;
+    if (target) {
+      // simple constant-velocity lead (no enemy vel given → pure position + small offset)
+      const lead = Math.min(0.35, targetDist / 260);
+      const tx = target.x;
+      const ty = target.y;
+      aimAngle = Math.atan2(ty - me.y, tx - me.x);
+      aimDiff = norm(aimAngle - me.angle);
 
-  let turn = 0;
-  let throttle = 0.65;
-  let fire = false;
-  let charge = 0.62;
+      // direct / bounce LOS check (cheap)
+      function losCheck(ang, maxD) {
+        let x = me.x, y = me.y;
+        let vx = Math.cos(ang), vy = Math.sin(ang);
+        let bnc = 0, tr = 0;
+        const st = 8;
+        while (tr < maxD && bnc <= 2) {
+          x += vx * st; y += vy * st; tr += st;
+          if (pointInWall(x, y, 2)) {
+            const hx = !pointInWall(x - vx * st, y, 2);
+            const hy = !pointInWall(x, y - vy * st, 2);
+            if (hx) vx = -vx;
+            else if (hy) vy = -vy;
+            else { vx = -vx; vy = -vy; }
+            bnc++;
+            x += vx * st; y += vy * st;
+            continue;
+          }
+          if (dist(x, y, target.x, target.y) < tankR + 6) return true;
+        }
+        return false;
+      }
+      canHit = losCheck(aimAngle, targetDist + 50);
+      if (!canHit) {
+        for (let o = -0.4; o <= 0.4; o += 0.13) {
+          if (losCheck(aimAngle + o, 400)) {
+            aimAngle += o;
+            aimDiff = norm(aimAngle - me.angle);
+            canHit = true;
+            break;
+          }
+        }
+      }
 
-  // emergency dodge can temporarily override
-  let inDodge = false;
-  if (bestThreat && bestThreatScore > 18) {
-    inDodge = true;
-    const toMeX = me.x - bestThreat.b.x;
-    const toMeY = me.y - bestThreat.b.y;
-    const side1 = Math.atan2(-bestThreat.uy, bestThreat.ux);
-    const side2 = Math.atan2(bestThreat.uy, -bestThreat.ux);
-    const d1 = Math.cos(side1) * toMeX + Math.sin(side1) * toMeY;
-    let escapeAngle = d1 > 0 ? side1 : side2;
-
-    const testX = me.x + Math.cos(escapeAngle) * 35;
-    const testY = me.y + Math.sin(escapeAngle) * 35;
-    if (pointInWall(testX, testY, wallMargin)) {
-      escapeAngle += Math.PI;
+      // self-hit check: if I fire now, will the bullet come back to me soon?
+      const fireVx = Math.cos(me.angle) * 9;
+      const fireVy = Math.sin(me.angle) * 9;
+      const myPath = simBullet(me.x + Math.cos(me.angle) * 18, me.y + Math.sin(me.angle) * 18, fireVx, fireVy, 18, 6);
+      for (let i = 6; i < myPath.length; i += 2) { // skip first few
+        if (dist(myPath[i], myPath[i + 1], me.x, me.y) < tankR + bulletR + 4) {
+          selfHitRisk = true;
+          break;
+        }
+      }
     }
 
-    const escapeDiff = normAngle(escapeAngle - me.angle);
-    turn = Math.max(-1, Math.min(1, escapeDiff * 2.5));
-    throttle = Math.abs(escapeDiff) < 0.85 ? 0.95 : 0.45;
-    if (Math.abs(escapeDiff) > 1.7) throttle = -0.55;
+    // ---------- wall probes ----------
+    const margin = tankR + 8;
+    const front = probe(me.angle, [22, 40, 60], margin);
+    const left  = probe(me.angle - 0.95, [22, 40], margin);
+    const right = probe(me.angle + 0.95, [22, 40], margin);
+    const frontNear = probe(me.angle, [16, 26], margin);
+    const leftNear  = probe(me.angle - 1.15, [18, 32], margin);
+    const rightNear = probe(me.angle + 1.15, [18, 32], margin);
 
-    dodgeDir = Math.sign(escapeDiff) || dodgeDir;
-    dodgeTicks = 8;
-  } else if (dodgeTicks > 0) {
-    inDodge = true;
-    dodgeTicks--;
-    turn = Math.max(-1, Math.min(1, dodgeDir * 0.65));
-    throttle = 0.85;
-  }
+    modeTicks++;
 
-  if (!inDodge) {
-    // multi-point probes
-    const frontClear = probeWall(me.angle, probeDists, wallMargin);
-    const leftClear  = probeWall(me.angle - 0.9, probeDists, wallMargin);
-    const rightClear = probeWall(me.angle + 0.9, probeDists, wallMargin);
-    const frontNear  = probeWall(me.angle, [18, 28], wallMargin);
-    const leftNear   = probeWall(me.angle - 1.1, [20, 35], wallMargin);
-    const rightNear  = probeWall(me.angle + 1.1, [20, 35], wallMargin);
-
-    const bothBlocked = (leftNear > 0 && rightNear > 0) ||
-                        (frontNear > 0 && leftClear > 0 && rightClear > 0);
-
-    // stuck → enter backoff and hold direction
-    if (stuckTicks >= 8 && moveMode !== "backoff") {
+    // ---------- state machine ----------
+    if (stuckTicks >= 9 && moveMode !== "backoff") {
       moveMode = "backoff";
       modeTicks = 0;
-      // choose a stable side once (prefer the more open side, else keep previous wallSide)
-      if (leftClear === 0 && rightClear > 0) backoffDir = -1;
-      else if (rightClear === 0 && leftClear > 0) backoffDir = 1;
-      else backoffDir = wallSide;
+      consecutiveBackoff++;
+      if (consecutiveBackoff >= 2) {
+        backoffDir = -wallSide;
+        consecutiveBackoff = 0;
+      } else {
+        if (left === 0 && right > 0) backoffDir = -1;
+        else if (right === 0 && left > 0) backoffDir = 1;
+        else backoffDir = wallSide;
+      }
     }
 
-    // mode transitions with minimum hold time
     if (moveMode === "backoff") {
-      if (modeTicks >= 10 && frontClear === 0 && stuckTicks < 4) {
-        // finished backoff, pick a follow side and go
+      if (modeTicks >= 20 && front === 0 && stuckTicks < 5) {
         wallSide = backoffDir;
         moveMode = "wallFollow";
         modeTicks = 0;
       }
     } else if (moveMode === "wallFollow") {
-      if (modeTicks >= 10 && frontClear === 0 && leftNear === 0 && rightNear === 0) {
+      if (modeTicks >= 22 && front === 0 && leftNear === 0 && rightNear === 0) {
         moveMode = "run";
         modeTicks = 0;
       }
-    } else { // run
-      if (frontNear > 0 || (leftNear > 0 || rightNear > 0)) {
-        // decide wall side only when entering wallFollow
+    } else {
+      if (frontNear > 0 || leftNear > 0 || rightNear > 0) {
         if (leftNear > 0 && rightNear === 0) wallSide = -1;
         else if (rightNear > 0 && leftNear === 0) wallSide = 1;
-        // else keep previous wallSide
         moveMode = "wallFollow";
         modeTicks = 0;
       }
     }
 
-    // force backoff if both sides blocked
+    const bothBlocked = (leftNear > 0 && rightNear > 0) ||
+                        (frontNear > 0 && left > 0 && right > 0);
     if (bothBlocked && moveMode !== "backoff") {
       moveMode = "backoff";
       modeTicks = 0;
       backoffDir = wallSide;
+      consecutiveBackoff++;
     }
 
-    // ---- execute current mode ----
-    if (moveMode === "backoff") {
-      // reverse + gentle turn in fixed direction, hold for several ticks
-      const desired = me.angle + backoffDir * 1.4;
-      const diff = normAngle(desired - me.angle);
-      turn = Math.max(-1, Math.min(1, diff * 2.2));
-      throttle = modeTicks < 4 ? -0.75 : -0.45;
-      // after a few ticks start turning more while still backing
-      if (modeTicks > 5) {
-        turn = Math.max(-1, Math.min(1, backoffDir * 0.9));
-        throttle = -0.35;
+    // ---------- candidate rollout for dodge / movement ----------
+    // evaluate ~24 (turn, throttle) pairs for 0.55s
+    let bestScore = -1e12;
+    let bestTurn = 0;
+    let bestThrottle = 0.6;
+    const candidates = [];
+    // generate candidates
+    const turnOpts = [-1, -0.7, -0.4, -0.15, 0, 0.15, 0.4, 0.7, 1];
+    const thrOpts = [-0.6, -0.2, 0.3, 0.55, 0.8, 1.0];
+    for (let ti = 0; ti < turnOpts.length; ti++) {
+      for (let th = 0; th < thrOpts.length; th++) {
+        candidates.push(turnOpts[ti], thrOpts[th]);
       }
-    } else if (moveMode === "wallFollow") {
-      // follow the remembered wallSide
-      // desired heading = current + slight bias toward open side + away from near wall
-      let desired = me.angle;
-      if (frontNear > 0) {
-        // hard turn away from front wall using wallSide
-        desired = me.angle + wallSide * 1.35;
-      } else if (wallSide > 0 && rightNear > 0) {
-        desired = me.angle - 0.55; // left a bit to leave the right wall
-      } else if (wallSide < 0 && leftNear > 0) {
-        desired = me.angle + 0.55;
-      } else {
-        // keep parallel, slight correction toward the wall side for smooth sliding
-        desired = me.angle + wallSide * 0.18;
-      }
+    }
+    // also add a few combat-oriented ones
+    if (target) {
+      candidates.push(clamp(aimDiff * 2.3, -1, 1), 0.85);
+      candidates.push(clamp(aimDiff * 2.3, -1, 1), -0.4);
+      candidates.push(clamp(aimDiff * 1.6 + wallSide * 0.5, -1, 1), 0.7);
+    }
 
-      // also respect target aim a little so we don't ignore combat completely
-      if (target && targetDist < 220) {
-        desired = desired * 0.55 + aimAngle * 0.45;
-      }
-
-      const diff = normAngle(desired - me.angle);
-      turn = Math.max(-1, Math.min(1, diff * 2.5));
-
-      // smooth throttle
-      if (frontNear > 0) throttle = 0.35;
-      else if (frontClear > 0 && frontClear < 50) throttle = 0.5;
-      else throttle = 0.7;
-
-      // if almost aligned and clear, ease throttle up
-      if (Math.abs(diff) < 0.25 && frontClear === 0) throttle = 0.8;
-    } else {
-      // run mode – normal combat movement, still smooth
-      if (target) {
-        if (targetDist < 70) {
-          const diff = normAngle(aimAngle - me.angle);
-          turn = Math.max(-1, Math.min(1, diff * 2.4));
-          throttle = -0.55;
-        } else if (targetDist > 190) {
-          const diff = normAngle(aimAngle - me.angle);
-          turn = Math.max(-1, Math.min(1, diff * 2.1));
-          throttle = 0.9;
-        } else {
-          // gentle orbit using fixed wallSide as preferred circle direction
-          const orbitAngle = aimAngle + wallSide * 1.05;
-          const oDiff = normAngle(orbitAngle - me.angle);
-          const aDiff = normAngle(aimAngle - me.angle);
-          turn = Math.max(-1, Math.min(1, oDiff * 1.7 + aDiff * 0.55));
-          throttle = 0.72;
+    const rollSteps = 9;
+    const rollDt = 0.055; // ~0.5s total
+    for (let c = 0; c < candidates.length; c += 2) {
+      const ct = candidates[c];
+      const cth = candidates[c + 1];
+      let sx = me.x, sy = me.y, sa = me.angle;
+      let score = 0;
+      let hitWall = false;
+      for (let s = 0; s < rollSteps; s++) {
+        sa += ct * 2.8 * rollDt;
+        sx += Math.cos(sa) * cth * 95 * rollDt;
+        sy += Math.sin(sa) * cth * 95 * rollDt;
+        if (pointInWall(sx, sy, tankR + 4)) {
+          hitWall = true;
+          score -= 400;
+          break;
         }
+        // danger from enemy bullets
+        score -= dangerAt(sx, sy, bulletPaths, tankR + bulletR + 5) * 1.1;
+      }
+      if (hitWall) {
+        // still keep as candidate but heavily penalized
+      }
+      // progress toward target
+      if (target) {
+        const nd = dist(sx, sy, target.x, target.y);
+        score += (targetDist - nd) * 1.8;
+        // prefer being able to aim
+        const newDiff = Math.abs(norm(Math.atan2(target.y - sy, target.x - sx) - sa));
+        score -= newDiff * 28;
+      }
+      // prefer not standing still
+      score += Math.abs(cth) * 12;
+      // mild preference to keep current wallSide orbit
+      score += (ct * wallSide > 0 ? 6 : 0);
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestTurn = ct;
+        bestThrottle = cth;
+      }
+    }
+
+    // ---------- decide action ----------
+    let turn = 0;
+    let throttle = 0.65;
+    let fire = false;
+    let charge = 0.62;
+    let inEmergency = false;
+
+    // high danger → force best rollout
+    if (curDanger > 35 || (bestThreatScoreLike() > 20)) {
+      inEmergency = true;
+      turn = bestTurn;
+      throttle = bestThrottle;
+      dodgeTicks = 10;
+    } else if (dodgeTicks > 0) {
+      dodgeTicks--;
+      turn = bestTurn * 0.85 + smoothTurn * 0.15;
+      throttle = bestThrottle;
+    } else {
+      // normal state machine movement, but still bias with rollout
+      if (moveMode === "backoff") {
+        const desired = me.angle + backoffDir * 1.35;
+        const d = norm(desired - me.angle);
+        turn = clamp(d * 2.3, -1, 1);
+        throttle = modeTicks < 6 ? -0.7 : -0.4;
+        if (modeTicks > 10) {
+          turn = clamp(backoffDir * 0.85, -1, 1);
+          throttle = -0.3;
+        }
+      } else if (moveMode === "wallFollow") {
+        let desired = me.angle;
+        if (frontNear > 0) desired = me.angle + wallSide * 1.4;
+        else if (wallSide > 0 && rightNear > 0) desired = me.angle - 0.5;
+        else if (wallSide < 0 && leftNear > 0) desired = me.angle + 0.5;
+        else desired = me.angle + wallSide * 0.15;
+
+        if (target && targetDist < 240) {
+          desired = desired * 0.5 + aimAngle * 0.5;
+        }
+        const d = norm(desired - me.angle);
+        turn = clamp(d * 2.4, -1, 1);
+        if (frontNear > 0) throttle = 0.38;
+        else if (front > 0 && front < 48) throttle = 0.52;
+        else throttle = 0.72;
+        if (Math.abs(d) < 0.2 && front === 0) throttle = 0.82;
       } else {
-        patrolAngle += 0.012;
-        const pDiff = normAngle(patrolAngle - me.angle);
-        turn = Math.max(-1, Math.min(1, pDiff * 1.6));
-        throttle = 0.6;
+        // run – aggressive combat
+        if (target) {
+          if (targetDist < 65) {
+            turn = clamp(aimDiff * 2.5, -1, 1);
+            throttle = -0.5;
+          } else if (targetDist > 200) {
+            turn = clamp(aimDiff * 2.2, -1, 1);
+            throttle = 0.95;
+          } else {
+            const orbit = aimAngle + wallSide * 0.95;
+            const od = norm(orbit - me.angle);
+            turn = clamp(od * 1.6 + aimDiff * 0.7, -1, 1);
+            throttle = 0.78;
+          }
+        } else {
+          patrolPhase += 0.014;
+          turn = clamp(norm(patrolPhase - me.angle) * 1.5, -1, 1);
+          throttle = 0.65;
+        }
+        if (frontNear > 0) {
+          throttle = Math.min(throttle, 0.42);
+          turn = clamp(turn + wallSide * 0.65, -1, 1);
+        } else if (front > 0 && front < 55) {
+          throttle = Math.min(throttle, 0.58);
+        }
       }
 
-      // soft front slowdown even in run
-      if (frontNear > 0) {
-        throttle = Math.min(throttle, 0.4);
-        // gentle correction using current wallSide
-        turn = Math.max(-1, Math.min(1, turn + wallSide * 0.7));
-      } else if (frontClear > 0 && frontClear < 55) {
-        throttle = Math.min(throttle, 0.55);
+      // blend a little with best rollout so we stay mobile and safer
+      turn = turn * 0.72 + bestTurn * 0.28;
+      throttle = throttle * 0.75 + bestThrottle * 0.25;
+    }
+
+    // smooth
+    smoothTurn = smoothTurn * 0.55 + turn * 0.45;
+    smoothThrottle = smoothThrottle * 0.6 + throttle * 0.4;
+    turn = clamp(smoothTurn, -1, 1);
+    throttle = clamp(smoothThrottle, -1, 1);
+    if (Math.abs(turn) < 0.06) turn = 0;
+
+    // never fully stop unless dead
+    if (Math.abs(throttle) < 0.18 && !inEmergency) {
+      throttle = 0.35 * (throttle >= 0 ? 1 : -1);
+    }
+
+    // ---------- fire (more aggressive) ----------
+    const coolOk = (me.cooldown || 0) <= 0.03;
+    const myBullets = me.bullets || 0;
+    if (coolOk && myBullets < 3 && target && !selfHitRisk) {
+      const angOk = Math.abs(aimDiff) < 0.28;
+      const closeOk = targetDist < 70 && Math.abs(aimDiff) < 0.55;
+      if ((canHit && angOk) || closeOk || (targetDist < 150 && angOk)) {
+        if (tick - lastFireTick >= 3) {
+          fire = true;
+          lastFireTick = tick;
+          charge = targetDist > 160 ? 0.78 : (targetDist < 80 ? 0.52 : 0.62);
+        }
       }
     }
 
-    // final soft clamps for smoothness
-    if (Math.abs(turn) < 0.08) turn = 0;
-    throttle = Math.max(-0.85, Math.min(0.95, throttle));
-  }
-
-  // --- fire decision (unchanged) ---
-  const coolOk = (me.cooldown || 0) <= 0.02;
-  const bulletCount = me.bullets || 0;
-  const maxMyBullets = 3;
-  if (coolOk && bulletCount < maxMyBullets && target && Math.abs(aimDiff) < 0.22) {
-    if (canHit || targetDist < 160) {
-      if (tick - lastFireTick > 4) {
-        fire = true;
-        lastFireTick = tick;
-        charge = targetDist > 150 ? 0.75 : 0.58;
+    // helper for emergency threshold (inline)
+    function bestThreatScoreLike() {
+      let mx = 0;
+      for (let i = 0; i < bullets.length; i++) {
+        const b = bullets[i];
+        if (!b || b.owner === me.id) continue;
+        const dx = me.x - b.x, dy = me.y - b.y;
+        const d = Math.hypot(dx, dy);
+        if (d > 260) continue;
+        const spd = Math.hypot(b.vx || 0, b.vy || 0) || 1;
+        const ux = (b.vx || 0) / spd, uy = (b.vy || 0) / spd;
+        const proj = dx * ux + dy * uy;
+        if (proj < -15) continue;
+        const closest = Math.abs(dx * uy - dy * ux);
+        if (closest > tankR + bulletR + 12) continue;
+        const ttc = proj / spd;
+        if (ttc < 0 || ttc > 1.5) continue;
+        const sc = (1.5 - ttc) * 42 + (28 - closest);
+        if (sc > mx) mx = sc;
       }
+      return mx;
     }
-  }
-  if (!fire && coolOk && bulletCount < maxMyBullets && target && targetDist < 55 && Math.abs(aimDiff) < 0.55) {
-    fire = true;
-    lastFireTick = tick;
-    charge = 0.5;
-  }
 
-  turn = Math.max(-1, Math.min(1, turn));
-  throttle = Math.max(-1, Math.min(1, throttle));
-  charge = Math.max(0, Math.min(1, charge));
-
-  return { turn, throttle, fire, charge };
+    return {
+      turn: clamp(turn, -1, 1),
+      throttle: clamp(throttle, -1, 1),
+      fire: !!fire,
+      charge: clamp(charge, 0, 1)
+    };
+  } catch (e) {
+    return { turn: 0, throttle: 0.3, fire: false, charge: 0.55 };
+  }
 }
 `
   };
